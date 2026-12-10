@@ -44,6 +44,7 @@ else
   [ -n "$tok" ] || tok="${FAKE_AGY_DEFAULT:-ok}"
 fi
 echo "model=$model chunk=${chunk:-?} tok=$tok" >> "$FAKE_DIR/agy.calls"
+printf '%s' "$prompt" > "$FAKE_DIR/last_promptA.txt"
 case "$tok" in
   ok)    printf '{"status":"SUCCESS","structured_output":{"summary":"fake A","findings":[]}}\n' ;;
   503)   cat "$FAKE_503" ;;                                    # envelope FAILED, exit 0 (formato real)
@@ -91,41 +92,114 @@ run() {
 }
 j() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "$D/verdict.json" "$1" 2>/dev/null || echo "<erro>"; }
 
-echo "== código + arquivos de risco fora dos globs"
+echo "== RC6_POLYGLOT=1 (default): polyglot mixed + java/m unreviewed"
 mkrepo mixed
+mkdir -p "$R/.github/workflows" "$R/android/src/main" "$R/ios" "$R/scripts"
 printf 'export const a = 1;\nexport const b = 2;\n' > "$R/src/a.js"
 printf 'alter table t add column c int;\n' > "$R/m.sql"
-printf 'let x = 1\n' > "$R/B.swift"
+printf 'let x = 1\n' > "$R/ios/B.swift"
+printf 'fun f() {}\n' > "$R/android/src/main/C.kt"
+printf 'def run(x):\n    return x\n' > "$R/worker.py"
+printf '#!/usr/bin/env bash\necho ok\n' > "$R/scripts/deploy.sh"
+printf 'name: ci\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n' > "$R/.github/workflows/ci.yml"
+printf 'class Legacy {}\n' > "$R/Legacy.java"
+printf '@implementation Bridge @end\n' > "$R/Bridge.m"
 git -C "$R" add -A; git -C "$R" commit -qm feature
 run mixed
 [ -s "$D/verdict.json" ] && ok "--json-out gravado" || bad "--json-out ausente"
 python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$D/verdict.json" 2>/dev/null \
   && ok "arquivo é JSON puro (stdout+stderr misturados não importam)" || bad "verdict.json não é JSON"
-[ "$(j 'd["coverage"]["partial"]')" = True ] && ok "partial=true por tipo não revisado" \
+[ "$(j 'd["coverage"]["partial"]')" = True ] && ok "partial=true só pelos tipos não revisados (.java/.m)" \
   || bad "partial=$(j 'd["coverage"]["partial"]')"
-[ "$(j 'sorted(d["coverage"]["not_reviewed_by_type"].items())')" = "[('sql', 1), ('swift', 1)]" ] \
-  && ok "not_reviewed_by_type = sql:1, swift:1" || bad "by_type=$(j 'd["coverage"].get("not_reviewed_by_type")')"
-[ "$(j 'd["coverage"]["chunks_reviewed"] == d["coverage"]["chunks_planned"]')" = True ] \
-  && ok "chunks de código todos revisados (o parcial vem só do tipo)" || bad "chunks: $(j 'd["coverage"]')"
+[ "$(j 'sorted(d["coverage"]["not_reviewed_by_type"].items())')" = "[('java', 1), ('m', 1)]" ] \
+  && ok "not_reviewed_by_type = java:1, m:1 (sql/swift/kt/py/sh/yml revisados)" || bad "by_type=$(j 'd["coverage"].get("not_reviewed_by_type")')"
+[ "$(j 'd["coverage"]["chunks_reviewed"] == d["coverage"]["chunks_planned"] and d["coverage"]["chunks_reviewed"] >= 1')" = True ] \
+  && ok "chunks poliglotas revisados" || bad "chunks: $(j 'd["coverage"]')"
 [ "$(j 'sorted(x["reason"] for x in d["coverage"]["not_reviewed_detail"])')" = "['type_not_reviewed', 'type_not_reviewed']" ] \
   && ok "detail com reason=type_not_reviewed" || bad "detail=$(j 'd["coverage"].get("not_reviewed_detail")')"
+python3 - "$D/last_promptA.txt" <<'PYC' && ok "6 lang cards injetados no mixed" || bad "lang cards ausentes no mixed"
+import sys
+p = open(sys.argv[1], encoding="utf-8").read()
+assert "===== LANGUAGE RULE CARDS" in p
+for marker in ("# SQL Audit Card", "# Shell Audit Card", "# Python Audit Card", "# Swift Audit Card", "# Kotlin Audit Card", "# GitHub Workflows Audit Card"):
+    assert marker in p, f"missing {marker}"
+PYC
 
-echo "== só código: segue full"
+echo "== só código JS: segue full + 0-byte card overhead"
 mkrepo jsonly
 printf 'export const a = 1;\n' > "$R/src/a.js"
 git -C "$R" add -A; git -C "$R" commit -qm feature
 run jsonly
 [ "$(j '(d["coverage"]["partial"], d["coverage"]["not_reviewed_by_type"])')" = "(False, {})" ] \
   && ok "sem arquivo de risco: partial=false, by_type vazio" || bad "jsonly: $(j 'd["coverage"]')"
+! grep -q 'LANGUAGE RULE CARDS' "$D/last_promptA.txt" \
+  && ok "JS puro: 0-byte lang card overhead" || bad "JS puro recebeu lang cards"
 
-echo "== só SQL: não é 'limpo'"
+echo "== só SQL (RC6_POLYGLOT=1): revisado + apenas SQL card"
 mkrepo sqlonly
 printf 'drop table t;\n' > "$R/m.sql"
 git -C "$R" add -A; git -C "$R" commit -qm feature
 run sqlonly
-[ "$(j '(d["coverage"]["partial"], d["coverage"]["chunks_reviewed"], d["coverage"]["not_reviewed_by_type"])')" = "(True, 0, {'sql': 1})" ] \
-  && ok "só .sql: partial=true, 0 chunks, sql:1" || bad "sqlonly: $(j 'd.get("coverage")')"
-[ "$(wc -l < "$D/agy.calls" | tr -d ' ')" = 0 ] && ok "nenhum motor chamado" || bad "motor chamado sem código"
+[ "$(j '(d["coverage"]["partial"], d["coverage"]["chunks_reviewed"] >= 1, d["coverage"]["not_reviewed_by_type"])')" = "(False, True, {})" ] \
+  && ok "só .sql: partial=false, revisado, by_type={}" || bad "sqlonly: $(j 'd.get("coverage")')"
+[ "$(wc -l < "$D/agy.calls" | tr -d ' ')" -ge 1 ] && ok "motor chamado para .sql" || bad "motor não chamado para .sql"
+python3 - "$D/last_promptA.txt" <<'PYSQL' && ok "só SQL: apenas SQL card injetado" || bad "só SQL: cards incorretos"
+import sys
+p = open(sys.argv[1], encoding="utf-8").read()
+assert "===== LANGUAGE RULE CARDS" in p
+assert "# SQL Audit Card" in p
+for other in ("# Shell Audit Card", "# Python Audit Card", "# Swift Audit Card", "# Kotlin Audit Card", "# GitHub Workflows Audit Card"):
+    assert other not in p, f"unexpected {other}"
+PYSQL
+
+echo "== só .java/.m: ainda partial=true e nenhum motor chamado"
+mkrepo javaonly
+printf 'class Legacy {}\n' > "$R/Legacy.java"
+printf '@implementation Bridge @end\n' > "$R/Bridge.m"
+git -C "$R" add -A; git -C "$R" commit -qm feature
+run javaonly
+[ "$(j '(d["coverage"]["partial"], d["coverage"]["chunks_reviewed"], sorted(d["coverage"]["not_reviewed_by_type"].items()))')" = "(True, 0, [('java', 1), ('m', 1)])" ] \
+  && ok "só .java/.m: partial=true, 0 chunks, java:1 m:1" || bad "javaonly: $(j 'd.get("coverage")')"
+[ "$(wc -l < "$D/agy.calls" | tr -d ' ')" = 0 ] && ok "nenhum motor chamado para .java/.m" || bad "motor chamado sem código revisável"
+
+echo "== kill-switch RC6_POLYGLOT=0: legado .sql/.swift não revisados + sem cards"
+mkrepo legacy
+printf 'export const a = 1;\n' > "$R/src/a.js"
+printf 'alter table t add column c int;\n' > "$R/m.sql"
+printf 'let x = 1\n' > "$R/B.swift"
+git -C "$R" add -A; git -C "$R" commit -qm feature
+RC6_POLYGLOT=0 run legacy
+[ "$(j '(d["coverage"]["partial"], sorted(d["coverage"]["not_reviewed_by_type"].items()))')" = "(True, [('sql', 1), ('swift', 1)])" ] \
+  && ok "RC6_POLYGLOT=0: sql:1, swift:1 não revisados" || bad "legacy: $(j 'd.get("coverage")')"
+! grep -q 'LANGUAGE RULE CARDS' "$D/last_promptA.txt" \
+  && ok "RC6_POLYGLOT=0: sem LANGUAGE RULE CARDS" || bad "RC6_POLYGLOT=0 injetou lang cards"
+
+echo "== B1 pairing: .sql<->.test.sql e .kt<->Test.kt no mesmo chunk"
+mkrepo b1pair
+mkdir -p "$R/android/src/main/java" "$R/android/src/test/java" "$R/supabase/migrations" "$R/supabase/tests" "$R/zzz"
+python3 - "$R" <<'PYFILL'
+import os, sys
+R = sys.argv[1]
+pad = "\n".join(f"// filler line {i:03d} padding padding padding padding" for i in range(60))
+open(os.path.join(R, "android/src/main/java/Mod.kt"), "w").write("fun modVal() = 1\n" + pad + "\n")
+open(os.path.join(R, "android/src/test/java/ModTest.kt"), "w").write("fun testModVal() {}\n" + pad + "\n")
+open(os.path.join(R, "src/b_unrelated.js"), "w").write("export const u1 = 1;\n" + pad + "\n")
+open(os.path.join(R, "src/c_unrelated.js"), "w").write("export const u2 = 2;\n" + pad + "\n")
+open(os.path.join(R, "supabase/migrations/136_tok.sql"), "w").write("create table tok(id int);\n" + pad + "\n")
+open(os.path.join(R, "supabase/tests/136_tok.test.sql"), "w").write("select 1;\n" + pad + "\n")
+PYFILL
+git -C "$R" add -A; git -C "$R" commit -qm feature
+B1W="$T/b1work"; mkdir -p "$B1W"
+git -C "$R" diff main...HEAD > "$B1W/diff.txt"
+python3 "$ROOT/scripts/rc6_graph_context.py" chunk "$B1W/diff.txt" "$B1W" 6800 "$R" 1 >/dev/null
+python3 - "$B1W" <<'PYB1' && ok "B1 pairing: .sql<->.test.sql e .kt<->Test.kt juntos no mesmo chunk" || bad "B1 pairing falhou"
+import glob, os, sys
+w = sys.argv[1]
+chunks = [set(l.strip() for l in open(p) if l.strip()) for p in sorted(glob.glob(os.path.join(w, "chunk_*.files")))]
+assert len(chunks) >= 2, f"expected >=2 chunks to test packing, got {chunks}"
+assert any("supabase/migrations/136_tok.sql" in c and "supabase/tests/136_tok.test.sql" in c for c in chunks), chunks
+assert any("android/src/main/java/Mod.kt" in c and "android/src/test/java/ModTest.kt" in c for c in chunks), chunks
+PYB1
 
 echo
 echo "rc6-coverage-types: $pass passaram, $fail falharam"

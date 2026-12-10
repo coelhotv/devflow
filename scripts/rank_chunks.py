@@ -15,23 +15,41 @@ HOT = ("server/", "api/", "packages/core/", "/notifications/", "/schemas/")
 HOT_EFFORT = HOT + ("/services/", "/repositories/", "/platform/")
 COLD = ("/_dev/", "/__tests__/", "/__mocks__/", ".test.", ".spec.", "/storybook/")
 
+def is_cold(path):
+    return (
+        any(x in "/" + path for x in COLD)
+        or (os.path.basename(path).startswith("test_") and path.endswith(".py"))
+        or path.endswith(("_test.py", "Test.kt", "Tests.kt", "Test.swift", "Tests.swift"))
+    )
+
+def is_polyglot_hot(path):
+    if is_cold(path):
+        return False
+    return (
+        path.endswith((".sql", ".kt", ".kts", ".swift"))
+        or ".github/workflows/" in path
+        or "/android/" in "/" + path
+        or "/ios/" in "/" + path
+    )
+
 def risk(path):
     d, c, l = sig.get(path, (0, 0, 0))
     s = 0
     s += 3 if d > 0 else 0            # dropped call arg: the #1 migration-regression risk
     s += 2 if l else 0                # control flow / arithmetic / date-time
     s += 1 if c > fullfile_lines else 0
-    if path.endswith("Schema.ts") or any(h in "/" + path for h in HOT): s += 2
-    if any(x in "/" + path for x in COLD): s -= 2
+    if path.endswith("Schema.ts") or any(h in "/" + path for h in HOT) or is_polyglot_hot(path): s += 2
+    if is_cold(path): s -= 2
     return s
 
 def classify_chunk(files, max_score):
-    non_cold = [f for f in files if f and not any(x in "/" + f for x in COLD)]
-    has_prod_signal = any(sig.get(f, (0, 0, 0))[2] > 0 or sig.get(f, (0, 0, 0))[0] > 0 for f in non_cold)
+    non_cold = [f for f in files if f and not is_cold(f)]
+    has_prod_signal = any(sig.get(f, (0, 0, 0))[2] > 0 or sig.get(f, (0, 0, 0))[0] > 0 or is_polyglot_hot(f) for f in non_cold)
     if not non_cold or not has_prod_signal:
         return "COLD"
     has_hot_domain = any(
-        (f.endswith("Schema.ts") or any(h in "/" + f for h in HOT_EFFORT)) and sig.get(f, (0, 0, 0))[2] > 0
+        ((f.endswith("Schema.ts") or any(h in "/" + f for h in HOT_EFFORT)) and sig.get(f, (0, 0, 0))[2] > 0)
+        or is_polyglot_hot(f)
         for f in non_cold
     )
     if max_score >= hot_min or has_hot_domain:

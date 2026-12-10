@@ -88,14 +88,19 @@ ADAPTIVE_EFFORT_ON=0
 if [ "$ADAPTIVE_EFFORT_MODE" = 1 ] || { [ "$ADAPTIVE_EFFORT_MODE" = auto ] && [ "$AGY_MODEL_EXPLICIT" = 0 ]; }; then
   ADAPTIVE_EFFORT_ON=1
 fi
+PR_MANIFEST_ON="${RC6_PR_MANIFEST:-1}"
+PR_MANIFEST_MAX_LINES="$(rc6_num "${RC6_PR_MANIFEST_MAX_LINES:-}" 60)"
 # .mjs/.cjs entram desde 2026-08-30: eram um ponto cego total do RC6 — 33 arquivos no dosiq,
 # incluindo .github/scripts/*.cjs, que é a automação que gateia os PRs. Um PR só de .mjs
 # recebia "No code changes" e passava como CLEAN sem uma linha revisada (falso negativo).
-CODE_GLOBS=('*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx')
-# MP-2026-10-11-RC6: arquivos de RISCO que o RC6 não revisa. Antes eles simplesmente não entravam
-# no diff, e um PR cujo risco era uma migração SQL saía `coverage=full` (dosiq 098). Agora entram na
-# cobertura como NÃO revisados, por tipo, e tornam o veredito `partial`.
-RISK_UNREVIEWED_GLOBS=('*.sql' '*.swift' '*.kt' '*.kts' '*.java' '*.m' '*.mm' '*.py' '*.sh')
+POLYGLOT_ON="${RC6_POLYGLOT:-1}"
+if [ "$POLYGLOT_ON" = 1 ]; then
+  CODE_GLOBS=('*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.sql' '*.sh' '*.py' '*.swift' '*.kt' '*.kts' '.github/workflows/*.yml' '.github/workflows/*.yaml')
+  RISK_UNREVIEWED_GLOBS=('*.java' '*.m' '*.mm')
+else
+  CODE_GLOBS=('*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx')
+  RISK_UNREVIEWED_GLOBS=('*.sql' '*.swift' '*.kt' '*.kts' '*.java' '*.m' '*.mm' '*.py' '*.sh')
+fi
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -169,9 +174,10 @@ export RC6_UNREVIEWED_TYPES="$WORKDIR/unreviewed_types.txt"
 [ -n "$JSON_OUT" ] || JSON_OUT="${TMPDIR:-/tmp}/rc6-${PR:-local}.json"
 if [ ! -s "$WORKDIR/diff.txt" ]; then
   # Sem código revisável. Se há arquivo de risco fora dos globs, NÃO é "limpo": é cobertura zero.
-  python3 - "$WORKDIR/unreviewed_types.txt" > "$JSON_OUT" <<'PYN'
+  python3 - "$WORKDIR/unreviewed_types.txt" "$POLYGLOT_ON" > "$JSON_OUT" <<'PYN'
 import json, sys, os
 fs = [l.strip() for l in open(sys.argv[1]) if l.strip()]
+polyglot_on = sys.argv[2] == "1"
 by = {}
 for f in fs:
     ext = os.path.splitext(f)[1].lstrip(".") or "?"
@@ -179,7 +185,8 @@ for f in fs:
 cov = {"chunks_reviewed": 0, "chunks_planned": 0, "partial": bool(fs),
        "not_reviewed": fs, "not_reviewed_by_type": by,
        "not_reviewed_detail": [{"file": f, "reason": "type_not_reviewed"} for f in fs]}
-print(json.dumps({"summary": "No code changes (.js/.jsx/.mjs/.cjs/.ts/.tsx) vs base."
+scope_lbl = ".js/.ts/.sql/.sh/.py/.swift/.kt/.yml" if polyglot_on else ".js/.jsx/.mjs/.cjs/.ts/.tsx"
+print(json.dumps({"summary": ("No code changes (%s) vs base." % scope_lbl)
                   + (" %d risk file(s) NOT reviewed: %s" % (len(fs), ", ".join(sorted(by))) if fs else ""),
                   "coverage": cov, "findings": []}, ensure_ascii=False))
 PYN
@@ -191,6 +198,39 @@ fi
 # ---- egress guard (SC-SEC5/T039): o diff sai da maquina para um LLM externo. Regex, override
 # (RC6_ALLOW_SENSITIVE=1) e mensagem moram no @core 1.1.0; so as linhas `+` contam (`added`).
 egress_guard "$WORKDIR/diff.txt" added "git diff $BASE...HEAD" || exit $?
+
+# ---- F1.1: PR FILE MANIFEST (all changed files, incl. non-code/docs/SQL) ----
+PR_MANIFEST_BLOCK="$WORKDIR/pr_manifest_block.txt"
+: > "$PR_MANIFEST_BLOCK"
+if [ "$PR_MANIFEST_ON" = 1 ]; then
+  git diff --name-status "$BASE"...HEAD > "$WORKDIR/pr_manifest.raw" 2>/dev/null || : > "$WORKDIR/pr_manifest.raw"
+  if [ -s "$WORKDIR/pr_manifest.raw" ]; then
+    python3 - "$WORKDIR/pr_manifest.raw" "$PR_MANIFEST_MAX_LINES" 3500 > "$PR_MANIFEST_BLOCK" <<'PYM'
+import sys
+raw_p, max_lines, max_bytes = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+lines = [l.rstrip('\n') for l in open(raw_p, encoding='utf-8', errors='replace') if l.strip()]
+if not lines:
+    sys.exit(0)
+header = "===== PR FILE MANIFEST (all files changed in this PR, including non-code/docs/SQL — read-only context; do NOT flag files listed here as missing from the PR) ====="
+out = ["", header]
+used = len("\n".join(out).encode("utf-8")) + 1
+shown = 0
+for ln in lines:
+    if shown >= max_lines:
+        break
+    b = len(ln.encode("utf-8")) + 1
+    if used + b > max_bytes - 48:
+        break
+    out.append(ln)
+    used += b
+    shown += 1
+rem = len(lines) - shown
+if rem > 0:
+    out.append("... (+%d more file(s) in PR)" % rem)
+sys.stdout.write("\n".join(out) + "\n")
+PYM
+  fi
+fi
 
 CHANGED=()
 while IFS= read -r _l; do [ -n "$_l" ] && CHANGED+=("$_l"); done \
@@ -229,6 +269,10 @@ import sys, re
 # prop churn from RN renames.
 DROP  = re.compile(r'[A-Za-z0-9_]+\(.*,.*\)')
 LOGIC = re.compile(r'(setHours|setMinutes|getTime|parseISO|parseLocalDate|new Date|Date\(|Math\.|\bif\b|\breturn\b|=>|\.map\(|\.reduce\(|\.filter\(|\bfor\b|\bwhile\b|\?\?|&&|\|\||\btimezone\b|\btz\b)')
+POLY_LOGIC = re.compile(
+    r'(?:ALTER TABLE|DROP |CREATE (?:OR REPLACE )?(?:TABLE|INDEX|UNIQUE INDEX|POLICY|FUNCTION|VIEW|TRIGGER)|SECURITY DEFINER|GRANT |REVOKE |DELETE FROM|UPDATE \S+ SET|REFERENCES |CHECK\(|suspend fun|GlobalScope|CoroutineScope|withContext|guard let|Task \{|MainActor|async def|subprocess\.|set -[euo]|trap |pull_request_target)',
+    re.IGNORECASE,
+)
 # NET dropped-arg signal: (removed multi-arg calls) - (added multi-arg calls).
 # A pure reformat removes AND re-adds the same 2-arg call -> nets ~0 (denoises
 # test-mock churn). A genuine drop foo(a, b) -> foo(a) removes a 2-arg call but
@@ -245,11 +289,11 @@ for line in open(sys.argv[1], errors='replace'):
         path=line[6:].rstrip('\n')
     elif line.startswith('+') and not line.startswith('+++'):
         changed+=1
-        if LOGIC.search(line): logic=1
+        if LOGIC.search(line) or POLY_LOGIC.search(line): logic=1
         if DROP.search(line): add_ma+=1
     elif line.startswith('-') and not line.startswith('---'):
         changed+=1
-        if LOGIC.search(line): logic=1
+        if LOGIC.search(line) or POLY_LOGIC.search(line): logic=1
         if DROP.search(line): rem_ma+=1
 flush()
 PY
@@ -407,16 +451,17 @@ KNOWN_PACKS='data_and_schema react_and_ui mobile_and_platform infra_and_deploy p
 # path => caller triggers fail-safe (whole catalog). Generous on purpose.
 map_path_to_packs() {
   local p="$1" hit=0
-  case "$p" in apps/mobile/*|*/mobile/*)                 echo mobile_and_platform; hit=1 ;; esac
+  case "$p" in apps/mobile/*|*/mobile/*|*.kt|*.kts|*.swift|android/*|*/android/*|ios/*|*/ios/*) echo mobile_and_platform; hit=1 ;; esac
   case "$p" in server/bot/*|*/notifications/*|*/telegram/*) echo notifications;    hit=1 ;; esac
   case "$p" in api/*)                                     echo infra_and_deploy;    hit=1 ;; esac
+  case "$p" in .github/workflows/*)                       echo infra_and_deploy; echo tooling_and_build; hit=1 ;; .github/*) echo infra_and_deploy; hit=1 ;; esac
   # data/schema: schemas, services, generated DB types, and the data-bearing packages.
   # packages/shared-data + storage were UNMAPPED until 2026-07-23 — a diff touching
   # only database.types.ts silently tripped the fail-safe (found projecting spec 057).
-  case "$p" in */schemas/*|*Schema.ts|*/services/*|packages/core/*|packages/shared-data/*|packages/storage/*|*database.types.ts) echo data_and_schema; hit=1 ;; esac
+  case "$p" in */schemas/*|*Schema.ts|*/services/*|packages/core/*|packages/shared-data/*|packages/storage/*|*database.types.ts|*.sql|*/migrations/*|supabase/*) echo data_and_schema; hit=1 ;; esac
   case "$p" in packages/design-tokens/*|packages/config/*) echo tooling_and_build; hit=1 ;; esac
-  case "$p" in *.test.*|*.spec.*|*/__tests__/*|*/__mocks__/*) echo process_and_testing; hit=1 ;; esac
-  case "$p" in scripts/*|*.config.js|*.config.ts|*/config/*)  echo tooling_and_build;   hit=1 ;; esac
+  case "$p" in *.test.*|*.spec.*|*/__tests__/*|*/__mocks__/*|*Test.kt|*Tests.kt|*Test.swift|*Tests.swift|test_*.py|*/test_*.py|*_test.py) echo process_and_testing; hit=1 ;; esac
+  case "$p" in scripts/*|*.config.js|*.config.ts|*/config/*|*.sh)  echo tooling_and_build;   hit=1 ;; esac
   # UI catch: web features/views/components/hooks and any .tsx not already domain-typed
   case "$p" in apps/web/src/features/*|apps/web/src/views/*|apps/web/src/shared/*|*.tsx) echo react_and_ui; hit=1 ;; esac
   [ "$hit" = 1 ] || return 1
@@ -495,6 +540,11 @@ CALLEES_MAX_BYTES="$(rc6_num "${RC6_CALLEES_MAX_BYTES:-}" 12000)"
 DIFF_LINE_NUMS="${RC6_DIFF_LINE_NUMS:-1}"
 CONTRACTS_ON="${RC6_CONTRACTS:-1}"
 CONTRACTS_MAX_BYTES="$(rc6_num "${RC6_CONTRACTS_MAX_BYTES:-}" 6000)"
+OLD_CONTEXT_ON="${RC6_OLD_CONTEXT:-1}"
+OLD_CONTEXT_MAX_BYTES="$(rc6_num "${RC6_OLD_CONTEXT_MAX_BYTES:-}" 4000)"
+PASSB_RICH_CTX="${RC6_PASSB_RICH_CTX:-1}"
+PASSB_SEL_MAX_CARDS="$(rc6_num "${RC6_PASSB_SEL_MAX_CARDS:-}" 15)"
+PASSB_SEL_MAX_BYTES="$(rc6_num "${RC6_PASSB_SEL_MAX_BYTES:-}" 6500)"
 PREAMBLE_SELECTED="$WORKDIR/preamble_selected.txt"
 : > "$PREAMBLE_SELECTED"
 SELECTOR_STATUS="disabled"
@@ -925,6 +975,40 @@ prepare_all_chunk_memories() {
 }
 prepare_all_chunk_memories
 
+# emits conditional lang rule cards for non-JS/TS files (0 bytes when none match)
+emit_lang_cards_for_files() {
+  [ "${POLYGLOT_ON:-1}" = 1 ] || return 0
+  local cards_dir="$SELF_DIR/../references/lang-cards"
+  [ -d "$cards_dir" ] || return 0
+  local f has_sql=0 has_sh=0 has_py=0 has_sw=0 has_kt=0 has_gh=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      *.sql)                                           has_sql=1 ;;
+      *.sh|*.bash)                                     has_sh=1 ;;
+      *.py)                                            has_py=1 ;;
+      *.swift)                                         has_sw=1 ;;
+      *.kt|*.kts)                                      has_kt=1 ;;
+      .github/workflows/*.yml|.github/workflows/*.yaml) has_gh=1 ;;
+    esac
+  done
+  local cards=()
+  if [ "$has_sql" = 1 ] && [ -f "$cards_dir/sql.md" ]; then cards+=("$cards_dir/sql.md"); fi
+  if [ "$has_sh" = 1 ] && [ -f "$cards_dir/shell.md" ]; then cards+=("$cards_dir/shell.md"); fi
+  if [ "$has_py" = 1 ] && [ -f "$cards_dir/python.md" ]; then cards+=("$cards_dir/python.md"); fi
+  if [ "$has_sw" = 1 ] && [ -f "$cards_dir/swift.md" ]; then cards+=("$cards_dir/swift.md"); fi
+  if [ "$has_kt" = 1 ] && [ -f "$cards_dir/kotlin.md" ]; then cards+=("$cards_dir/kotlin.md"); fi
+  if [ "$has_gh" = 1 ] && [ -f "$cards_dir/github-workflows.md" ]; then cards+=("$cards_dir/github-workflows.md"); fi
+  [ "${#cards[@]}" -gt 0 ] || return 0
+  echo
+  echo "===== LANGUAGE RULE CARDS (active for non-JS/TS files in this scope — enforce strictly; zero style nitpicks) ====="
+  local c
+  for c in "${cards[@]}"; do
+    echo
+    cat "$c"
+  done
+}
+
 # builds one engine payload: preamble + diff + full files (target before reference
 # so Turn-1 tail truncation cannot clip the diff first)
 build_chunk_ctx() { # $1=chunk-index $2=outfile
@@ -955,6 +1039,10 @@ build_chunk_ctx() { # $1=chunk-index $2=outfile
       [ -n "$f" ] && grep -qxF "$f" "$WORKDIR/fullfiles.txt" && [ -f "$REPO_ROOT/$f" ] \
         && { echo; echo "----- FILE $f -----"; cat "$REPO_ROOT/$f"; }
     done < "$WORKDIR/chunk_${i}.files"
+    if [ "$PR_MANIFEST_ON" = 1 ] && [ -s "$PR_MANIFEST_BLOCK" ]; then
+      cat "$PR_MANIFEST_BLOCK"
+    fi
+    emit_lang_cards_for_files < "$WORKDIR/chunk_${i}.files"
   } > "$body"
 
   instr_b="$(printf '%s' "${RC6_INSTRUCTION:-}" | wc -c | tr -d ' ')"
@@ -1028,6 +1116,22 @@ build_chunk_ctx() { # $1=chunk-index $2=outfile
         > "$WORKDIR/contracts_${i}.txt" 2>/dev/null || : > "$WORKDIR/contracts_${i}.txt"
       if [ -s "$WORKDIR/contracts_${i}.txt" ]; then
         { echo; cat "$WORKDIR/contracts_${i}.txt"; } >> "$body"
+      fi
+    fi
+  fi
+
+  # Fase 2: surgical old-side context (base definitions + removed-export callers, bounded by headroom)
+  if [ "$OLD_CONTEXT_ON" = 1 ] && [ "$OLD_CONTEXT_MAX_BYTES" -gt 0 ] && [ -f "$SELF_DIR/rc6_graph_context.py" ]; then
+    local _cur_old _old_cap
+    _cur_old=$(( $(wc -c < "$pre_file" | tr -d ' ') + $(wc -c < "$body" | tr -d ' ') + instr_b ))
+    _old_cap=$(( CTX_TOTAL_MAX - _cur_old ))
+    [ "$_old_cap" -gt "$OLD_CONTEXT_MAX_BYTES" ] && _old_cap="$OLD_CONTEXT_MAX_BYTES"
+    if [ "$_old_cap" -gt 256 ]; then
+      python3 "$SELF_DIR/rc6_graph_context.py" old-context \
+        "$WORKDIR/chunk_${i}.diff" "$WORKDIR/chunk_${i}.files" "$REPO_ROOT" "$BASE" "$_old_cap" "$WORKDIR/cands.tsv" \
+        > "$WORKDIR/old_ctx_${i}.txt" 2>/dev/null || : > "$WORKDIR/old_ctx_${i}.txt"
+      if [ -s "$WORKDIR/old_ctx_${i}.txt" ]; then
+        { echo; cat "$WORKDIR/old_ctx_${i}.txt"; } >> "$body"
       fi
     fi
   fi
@@ -1133,7 +1237,7 @@ positive here — adapted from Alibaba's open-code-review, Apache-2.0):
   style unless you can state a concrete failing input/state. If you cannot, drop it.
 
 OUTPUT: strict JSON only, no prose, no markdown fence. Schema:
-{"summary":"one paragraph","executive_summary":{"user_impact":"1-2 sentences for a product owner","product_risk":"low|medium|high","risk_reason":"why","verdict":"approve|approve_with_qa|block","manual_qa":["concrete user-flow check (max 4, [] if low risk clean PR)"]},"findings":[{"file":"path","line":123,
+{"summary":"one paragraph","executive_summary":{"user_impact":"1-2 sentences for a product owner","product_risk":"low|medium|high","risk_reason":"why","verdict":"approve|approve_with_qa|block","manual_qa":["concrete user-flow check (max 4, [] if low risk clean PR)"],"product_decisions":["material product/UX/scope trade-off (max 3, [] if purely technical)"],"behavior_deltas":[{"aspect":"flow/rule","before":"old behavior","after":"new behavior"}]},"findings":[{"file":"path","line":123,
 "snippet":"the exact line from the diff this finding is about",
 "severity":"critical|high|medium|low","introduced":true,
 "rule":"R-NNN | AP-NNN | checklist#6 | none",
@@ -1145,14 +1249,19 @@ line of the diff — strip the leading `+`/` ` marker AND any line-number prefix
 the comment to the right place when your line number drifts. If you cannot quote the
 line from the diff, the finding is about code you cannot see: drop it.
 If clean, return findings: [].
+Never emit "placeholder" in "summary" and never omit "executive_summary".
 PROMPT
 
 if [ -n "$RC6_LANG" ]; then
-  RC6_INSTRUCTION="${RC6_INSTRUCTION}"$'\n'"LANGUAGE: write \"summary\", \"issue\", \"causation\", and \"fix\" in ${RC6_LANG} (keep code identifiers, file paths, types, and rule IDs verbatim). NEVER translate JSON keys, \"severity\" enum values, \"file\", or \"snippet\". Also write \"executive_summary\" prose fields (\"user_impact\", \"risk_reason\", \"manual_qa\") in ${RC6_LANG}; NEVER translate \"product_risk\" or \"verdict\" enum values."
+  RC6_INSTRUCTION="${RC6_INSTRUCTION}"$'\n'"LANGUAGE: write \"summary\", \"issue\", \"causation\", and \"fix\" in ${RC6_LANG} (keep code identifiers, file paths, types, and rule IDs verbatim). NEVER translate JSON keys, \"severity\" enum values, \"file\", or \"snippet\". Also write \"executive_summary\" prose fields (\"user_impact\", \"risk_reason\", \"manual_qa\", \"product_decisions\", and the values of \"behavior_deltas\" — \"aspect\", \"before\", \"after\") in ${RC6_LANG}; NEVER translate \"product_risk\" or \"verdict\" enum values, nor the JSON keys \"aspect\", \"before\", \"after\"."
 fi
 
 # Pass B leans on domain/migration/test-quality extensions with full-file context.
-PASSB_FOCUS=$'\nFOCUS FOR THIS PASS: Extensions #7 (Domain Rule Conformance), #8 (Migration/Refactor Audit), and #9 (Test Quality Audit — compare production diff vs test diff together). Use the FULL FILES to reason about unchanged lines around each change. Produce a holistic executive_summary covering the whole PR. If ===== SPEC / ACCEPTANCE CRITERIA (reference) ===== is present, flag only glaring omissions or silent scope cuts against the stated goal.'
+PASSB_MANIFEST_RULE=""
+if [ "$PR_MANIFEST_ON" = 1 ]; then
+  PASSB_MANIFEST_RULE=" Never flag files listed in ===== PR FILE MANIFEST ===== as missing from the PR."
+fi
+PASSB_FOCUS=$'\nFOCUS FOR THIS PASS: Extensions #7 (Domain Rule Conformance), #8 (Migration/Refactor Audit), and #9 (Test Quality Audit — compare production diff vs test diff together). Use the FULL FILES to reason about unchanged lines around each change. Produce a holistic executive_summary covering the whole PR.'"${PASSB_MANIFEST_RULE}"$' If ===== SPEC / ACCEPTANCE CRITERIA (reference) ===== is present, flag only glaring omissions or silent scope cuts against the stated goal — do NOT file findings disputing intentional UX/product choices documented in the spec; instead, record 0-3 material product/UX/scope trade-offs in executive_summary.product_decisions ([] on purely technical refactors/bugfixes with no product trade-off), and populate executive_summary.behavior_deltas (2-4 {aspect, before, after} rows) ONLY when the PR introduces >= 2 material user/system behavioral changes (otherwise []).'
 
 
 PASSB_TIMEOUT="${RC6_PASSB_TIMEOUT:-480}"   # seconds; mirrors agy's --print-timeout 8m
@@ -1175,17 +1284,31 @@ SCHEMA="$WORKDIR/rc6_schema.json"
 cat > "$SCHEMA" <<'JSON'
 {
   "type": "object",
-  "required": ["summary", "findings"],
+  "required": ["summary", "executive_summary", "findings"],
   "properties": {
-    "summary": { "type": "string" },
+    "summary": { "type": "string", "minLength": 10 },
     "executive_summary": {
       "type": "object",
+      "required": ["user_impact", "product_risk", "risk_reason", "verdict", "manual_qa"],
       "properties": {
-        "user_impact":  { "type": "string" },
-        "product_risk": { "type": "string", "enum": ["low","medium","high"] },
-        "risk_reason":  { "type": "string" },
-        "verdict":      { "type": "string", "enum": ["approve","approve_with_qa","block"] },
-        "manual_qa":    { "type": "array", "items": { "type": "string" } }
+        "user_impact":       { "type": "string" },
+        "product_risk":      { "type": "string", "enum": ["low","medium","high"] },
+        "risk_reason":       { "type": "string" },
+        "verdict":           { "type": "string", "enum": ["approve","approve_with_qa","block"] },
+        "manual_qa":         { "type": "array", "items": { "type": "string" } },
+        "product_decisions": { "type": "array", "items": { "type": "string" } },
+        "behavior_deltas":   {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["aspect", "before", "after"],
+            "properties": {
+              "aspect": { "type": "string" },
+              "before": { "type": "string" },
+              "after":  { "type": "string" }
+            }
+          }
+        }
       }
     },
     "findings": {
@@ -1209,6 +1332,19 @@ cat > "$SCHEMA" <<'JSON'
   }
 }
 JSON
+
+SCHEMA_B="$WORKDIR/rc6_schema_b.json"
+python3 - "$SCHEMA" "$SCHEMA_B" <<'PYS'
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8"))
+es = s["properties"]["executive_summary"]
+req = list(es.get("required") or [])
+for k in ("product_decisions", "behavior_deltas"):
+    if k not in req:
+        req.append(k)
+es["required"] = req
+json.dump(s, open(sys.argv[2], "w", encoding="utf-8"), indent=2)
+PYS
 
 # Engine argv (sem tools, sem slash commands, com schema quando o probe permitiu): @core 1.1.0.
 RC6_AGY_MODEL="${RC6_AGY_MODEL:-gemini-4-neon-medium}"
@@ -1349,12 +1485,14 @@ review_chunk() {
   local p="$1" i="$2" lbl="$5" cls via="" eng="${7:-agy}" allow_fb=1
   local eff_lbl="$lbl"
   local _rc_saved_m="$RC6_AGY_MODEL" _rc_saved_t="$AGY_TIMEOUT" _rc_rc=1
+  local _rc_schema="$SCHEMA"
+  [ "$p" = B ] && [ -n "${SCHEMA_B:-}" ] && _rc_schema="$SCHEMA_B"
   if [ "$eng" = agy ]; then
     chunk_agy_target "$p" "$i"
     if [ "$CHUNK_MODEL" != "$_rc_saved_m" ] || [ "$CHUNK_TIMEOUT" != "$_rc_saved_t" ]; then
       RC6_AGY_MODEL="$CHUNK_MODEL"
       AGY_TIMEOUT="$CHUNK_TIMEOUT"
-      build_engine_args "$SCHEMA"
+      build_engine_args "$_rc_schema"
     fi
     if [ "$p" = B ]; then
       eff_lbl="agy fallback, $CHUNK_MODEL"
@@ -1391,7 +1529,7 @@ review_chunk() {
   if [ "$eng" = agy ] && { [ "$RC6_AGY_MODEL" != "$_rc_saved_m" ] || [ "$AGY_TIMEOUT" != "$_rc_saved_t" ]; }; then
     RC6_AGY_MODEL="$_rc_saved_m"
     AGY_TIMEOUT="$_rc_saved_t"
-    build_engine_args "$SCHEMA"
+    build_engine_args "$_rc_schema"
   fi
   return "$_rc_rc"
 }
@@ -1626,12 +1764,105 @@ fi
 if [ "$TIER" = 2 ]; then
   CTXB="$WORKDIR/ctxB.txt"
   PREB="$PREAMBLE"
-  # NOTE: "auto" deliberately does NOT apply here. This payload only ever goes to
-  # claude, whose window swallows the whole diff without sampling; and if claude
-  # is unavailable the agy fallback below re-uses ctxA_$i (already auto-filtered).
+  : > "$WORKDIR/passb_files.txt"
+  for _pf in "${CHANGED[@]:-}"; do
+    [ -n "${_pf:-}" ] && printf '%s\n' "$_pf" >> "$WORKDIR/passb_files.txt"
+  done
+  packsB=""
   if [ "$PACK_FILTER" = 1 ]; then
     # pass B takes the WHOLE diff in one call -> pack set = ALL changed files
     packsB="$(printf '%s\n' "${CHANGED[@]:-}" | packs_for_files)"
+  fi
+  _passb_union_ok=0
+  if [ "$PASSB_RICH_CTX" = 1 ] && [ "$CHUNK_SCOPE" = 1 ] && [ "${SEL_CHUNKS_OK:-0}" -gt 0 ]; then
+    _raw_sel_files=()
+    for i in "${CHUNK_IDS[@]}"; do
+      [ -s "$WORKDIR/selected_c${i}.txt.raw" ] && _raw_sel_files+=("$WORKDIR/selected_c${i}.txt.raw")
+    done
+    if [ "${#_raw_sel_files[@]}" -gt 0 ]; then
+      python3 - "$PREAMBLE_DETAIL" "$PASSB_SEL_MAX_CARDS" "$PASSB_SEL_MAX_BYTES" "$WORKDIR/selected_passb_union.txt" "$WORKDIR/passb_union_count.txt" "${_raw_sel_files[@]}" <<'PYU' || echo 0 > "$WORKDIR/passb_union_count.txt"
+import re, sys
+
+det_path = sys.argv[1]
+max_cards = int(sys.argv[2])
+max_bytes = int(sys.argv[3])
+out_path = sys.argv[4]
+cnt_path = sys.argv[5]
+raw_paths = sys.argv[6:]
+
+head_re = re.compile(r'^## (?:\[HOT\] )?((?:R|AP|ADR)-[0-9]+)')
+det_re = re.compile(r'^===== DETAIL ((?:R|AP|ADR)-[0-9]+)')
+
+skip = set()
+try:
+    with open(det_path, encoding='utf-8', errors='replace') as df:
+        for line in df:
+            m = det_re.match(line)
+            if m:
+                skip.add(m.group(1))
+except OSError:
+    pass
+
+header = (
+    "\n===== SELECTED MEMORIES (compiled index; deduplicated union across chunks; top-15 Review Cards) =====\n"
+    "Estas foram ESCOLHIDAS pelos chunks do diff — o score e o motivo vão em cada bloco. Prioridade\n"
+    "sobre as linhas dos índices abaixo, que chegam clampadas e sem seleção.\n\n"
+)
+header_b = len(header.encode("utf-8"))
+
+chosen = []
+seen = set()
+used_bytes = header_b
+
+for rp in raw_paths:
+    blocks, cur = [], []
+    try:
+        with open(rp, encoding='utf-8', errors='replace') as rf:
+            for line in rf:
+                if head_re.match(line):
+                    if cur:
+                        blocks.append(cur)
+                    cur = [line]
+                elif cur:
+                    cur.append(line)
+            if cur:
+                blocks.append(cur)
+    except OSError:
+        continue
+    for b in blocks:
+        m = head_re.match(b[0])
+        if not m:
+            continue
+        rid = m.group(1)
+        if rid in skip or rid in seen:
+            continue
+        txt = "".join(b)
+        tb = len(txt.encode("utf-8"))
+        if len(chosen) >= max_cards or (used_bytes + tb > max_bytes):
+            continue
+        seen.add(rid)
+        chosen.append(txt)
+        used_bytes += tb
+
+if chosen:
+    with open(out_path, "w", encoding="utf-8") as of:
+        of.write(header + "".join(chosen))
+    with open(cnt_path, "w", encoding="utf-8") as cf:
+        cf.write(str(len(chosen)))
+else:
+    with open(cnt_path, "w", encoding="utf-8") as cf:
+        cf.write("0")
+PYU
+      _union_cnt="$(cat "$WORKDIR/passb_union_count.txt" 2>/dev/null || echo 0)"
+      if [ "${_union_cnt:-0}" -gt 0 ] && [ -s "$WORKDIR/selected_passb_union.txt" ]; then
+        PREB="$WORKDIR/preamble_B.txt"
+        emit_preamble "$packsB" "$WORKDIR/selected_passb_union.txt" "$PREAMBLE_DETAIL" > "$PREB"
+        _passb_union_ok=1
+        log "pass B rich selector: ${_union_cnt} memória(s) única(s) dos chunks, $(wc -c < "$WORKDIR/selected_passb_union.txt" | tr -d ' ')B"
+      fi
+    fi
+  fi
+  if [ "$_passb_union_ok" = 0 ] && [ "$PACK_FILTER" = 1 ]; then
     PREB="$WORKDIR/preamble_B.txt"; emit_preamble "$packsB" > "$PREB"
     log "pass B packs: [${packsB:-<fail-safe: whole>}] preamble $(wc -c < "$PREAMBLE")B→$(wc -c < "$PREB")B"
   fi
@@ -1647,6 +1878,26 @@ if [ "$TIER" = 2 ]; then
     for f in "${FULLFILES[@]:-}"; do
       [ -n "${f:-}" ] && [ -f "$REPO_ROOT/$f" ] && { echo; echo "----- FILE $f -----"; cat "$REPO_ROOT/$f"; }
     done
+    if [ "$PR_MANIFEST_ON" = 1 ] && [ -s "$PR_MANIFEST_BLOCK" ]; then
+      cat "$PR_MANIFEST_BLOCK"
+    fi
+    printf '%s\n' "${CHANGED[@]:-}" | emit_lang_cards_for_files
+    if [ "$PASSB_RICH_CTX" = 1 ] && [ "$CONTRACTS_ON" = 1 ] && [ "$CONTRACTS_MAX_BYTES" -gt 0 ] && [ -f "$SELF_DIR/rc6_graph_context.py" ]; then
+      python3 "$SELF_DIR/rc6_graph_context.py" contracts \
+        "$WORKDIR/diff.txt" "$WORKDIR/passb_files.txt" "$REPO_ROOT" "$CONTRACTS_MAX_BYTES" \
+        > "$WORKDIR/contracts_passb.txt" 2>/dev/null || : > "$WORKDIR/contracts_passb.txt"
+      if [ -s "$WORKDIR/contracts_passb.txt" ]; then
+        echo; cat "$WORKDIR/contracts_passb.txt"
+      fi
+    fi
+    if [ "$OLD_CONTEXT_ON" = 1 ] && [ "$OLD_CONTEXT_MAX_BYTES" -gt 0 ] && [ -f "$SELF_DIR/rc6_graph_context.py" ]; then
+      python3 "$SELF_DIR/rc6_graph_context.py" old-context \
+        "$WORKDIR/diff.txt" "$WORKDIR/passb_files.txt" "$REPO_ROOT" "$BASE" 6000 "$WORKDIR/cands.tsv" \
+        > "$WORKDIR/old_ctx_passb.txt" 2>/dev/null || : > "$WORKDIR/old_ctx_passb.txt"
+      if [ -s "$WORKDIR/old_ctx_passb.txt" ]; then
+        echo; cat "$WORKDIR/old_ctx_passb.txt"
+      fi
+    fi
     _spec_file="${RC6_SPEC_FILE:-}"
     if [ -z "$_spec_file" ]; then
       _spec_cands="$(git -C "$REPO_ROOT" diff --name-only "$MAIN_BRANCH"...HEAD -- 'plans/specs/*/spec.md' 2>/dev/null || true)"
@@ -1663,6 +1914,7 @@ if [ "$TIER" = 2 ]; then
     fi
   } > "$CTXB"
   build_prompt "$PASSB_FOCUS" "$CTXB" "$WORKDIR/promptB.txt"
+  build_engine_args "$SCHEMA_B"
   RC6_STATUS_PASS=B; RC6_STATUS_CHUNK=full
   if [ "$HAVE_CLAUDE" = 1 ] && run_engine_resilient claude "$WORKDIR/promptB.txt" "$WORKDIR/outB.json" 0 B; then
     OUTS+=("$WORKDIR/outB.json"); ENGINES+=("claude")
@@ -1785,12 +2037,14 @@ for p in paths:
     except Exception: continue
     obj = extract(raw)
     if not obj: continue
-    if obj.get("summary"): summaries.append("**%s:** %s" % (pass_label(p), obj["summary"]))
+    _sum = str(obj.get("summary") or "").strip()
+    if _sum and _sum.lower() != "placeholder":
+        summaries.append("**%s:** %s" % (pass_label(p), _sum))
     es = obj.get("executive_summary")
-    if isinstance(es, dict) and any(es.get(k) for k in ("user_impact","product_risk","risk_reason","verdict","manual_qa")):
+    if isinstance(es, dict) and any(es.get(k) for k in ("user_impact","product_risk","risk_reason","verdict","manual_qa","product_decisions","behavior_deltas")):
         import os as _os_es
         if _os_es.path.basename(p).startswith("outB"):
-            if exec_b is None:
+            if exec_b is None and (es.get("verdict") or es.get("user_impact") or es.get("product_risk")):
                 exec_b = es
         else:
             exec_a_list.append(es)
@@ -1925,15 +2179,41 @@ result = {
     },
     "findings": findings,
 }
+def _norm_decisions(raw):
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if str(x).strip()][:3]
+
+def _norm_deltas(raw):
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        asp = str(item.get("aspect") or "").strip()
+        bef = str(item.get("before") or "").strip()
+        aft = str(item.get("after") or "").strip()
+        if asp and (bef or aft):
+            out.append({"aspect": asp, "before": bef, "after": aft})
+        if len(out) >= 4:
+            break
+    return out
+
 exec_summary = None
 if exec_b is not None:
     exec_summary = dict(exec_b)
     if isinstance(exec_summary.get("manual_qa"), list):
         exec_summary["manual_qa"] = [str(x).strip() for x in exec_summary["manual_qa"] if str(x).strip()][:4]
+    if "product_decisions" in exec_summary:
+        exec_summary["product_decisions"] = _norm_decisions(exec_summary.get("product_decisions"))
+    if "behavior_deltas" in exec_summary:
+        exec_summary["behavior_deltas"] = _norm_deltas(exec_summary.get("behavior_deltas"))
 elif exec_a_list:
     worst_risk = max(exec_a_list, key=lambda e: risk_rank.get(str(e.get("product_risk","")).lower(), 0)).get("product_risk", "low")
     worst_verdict = max(exec_a_list, key=lambda e: verdict_rank.get(str(e.get("verdict","")).lower(), 0)).get("verdict", "approve")
-    impacts, reasons, qa_items = [], [], []
+    impacts, reasons, qa_items, pd_items, bd_items = [], [], [], [], []
+    bd_seen = set()
     for e in exec_a_list:
         ui = str(e.get("user_impact") or "").strip()
         rr = str(e.get("risk_reason") or "").strip()
@@ -1942,6 +2222,13 @@ elif exec_a_list:
         for q in (e.get("manual_qa") or []):
             qs = str(q).strip()
             if qs and qs not in qa_items: qa_items.append(qs)
+        for pd in _norm_decisions(e.get("product_decisions")):
+            if pd not in pd_items: pd_items.append(pd)
+        for bd in _norm_deltas(e.get("behavior_deltas")):
+            bkey = (bd["aspect"], bd["before"], bd["after"])
+            if bkey not in bd_seen:
+                bd_seen.add(bkey)
+                bd_items.append(bd)
     exec_summary = {
         "user_impact": " ".join(impacts[:2]),
         "product_risk": worst_risk,
@@ -1949,6 +2236,10 @@ elif exec_a_list:
         "verdict": worst_verdict,
         "manual_qa": qa_items[:4],
     }
+    if any("product_decisions" in e for e in exec_a_list):
+        exec_summary["product_decisions"] = pd_items[:3]
+    if any("behavior_deltas" in e for e in exec_a_list):
+        exec_summary["behavior_deltas"] = bd_items[:4]
 if exec_summary is not None:
     result["executive_summary"] = exec_summary
 
@@ -1956,7 +2247,7 @@ _cf_path = _os2.environ.get("RC6_CHANGED_FILES", "")
 if _cf_path and _os2.path.exists(_cf_path):
     _changed_all = [ln.strip() for ln in open(_cf_path) if ln.strip()]
     _crit_re = re.compile(r'(?:^|/)(?:core|services|schemas|shared-data|storage|api|server)/')
-    _test_re = re.compile(r'(?:\.test\.|\.spec\.|__tests__|__mocks__)')
+    _test_re = re.compile(r'(?:\.test\.|\.spec\.|__tests__|__mocks__|(?:^|/)test_[^/]+\.py$|_test\.py$|Tests?\.(?:kt|swift)$)')
     _test_only_re = re.compile(r'(?:\.test\.|\.spec\.|__tests__)')
     _crit_files = [f for f in _changed_all if _crit_re.search(f) and not _test_re.search(f)]
     _test_files = [f for f in _changed_all if _test_only_re.search(f)]
@@ -2067,24 +2358,37 @@ def build_line_index(path):
 LINE_IDX = build_line_index(diff_path)
 
 def anchor(f):
-    """Return a line number backed by the diff, or None if it can't be anchored."""
+    """Return (file, line) backed by the diff, or (None, None) if it can't be anchored."""
+    orig_file = f.get("file")
     snip = (f.get("snippet") or "").strip()
     snip = re.sub(r"^[+\-\s]*\d+\s*\|\s?", "", snip).strip()
-    cands = LINE_IDX.get(f.get("file")) or []
-    if not cands: return None
+    cands = LINE_IDX.get(orig_file) or []
     claimed = f.get("line")
-    if snip:
+    if cands and snip:
         hits = [n for n, t in cands if t.strip() == snip]                 # exact
         if not hits:
             hits = [n for n, t in cands if snip and snip in t.strip()]    # substring
         if hits:
             # several matches (repeated line): take the one closest to the claim
             if claimed and str(claimed).isdigit():
-                return min(hits, key=lambda n: abs(n - int(claimed)))
-            return hits[0]
-    # no usable snippet: keep the claim only if it lands on a real diff line
-    if claimed and any(n == claimed for n, _ in cands): return claimed
-    return None
+                return orig_file, min(hits, key=lambda n: abs(n - int(claimed)))
+            return orig_file, hits[0]
+    # F1.2: Strict RelocateAcrossFiles — only when snippet >= 12 chars and unique (1 file, 1 line) across PR diff.
+    if len(snip) >= 12:
+        all_hits = []
+        for other_file, ocands in LINE_IDX.items():
+            if other_file == orig_file:
+                continue
+            for n, t in ocands:
+                if t.strip() == snip:
+                    all_hits.append((other_file, n))
+        if len(all_hits) == 1:
+            return all_hits[0]
+    # no usable snippet (or not uniquely relocatable): keep the claim only if it lands on a real diff line
+    if cands and claimed and any(n == claimed for n, _ in cands):
+        return orig_file, claimed
+    return None, None
+
 sev_emoji = {"critical":"🟥","high":"🟧","medium":"🟨","low":"🟦"}
 comments, orphan = [], []
 for f in merged["findings"]:
@@ -2092,12 +2396,15 @@ for f in merged["findings"]:
     body = (f"{sev_emoji.get(f.get('severity'),'⬜')} **{f.get('severity','?')}**{tag} "
             f"[{f.get('rule','none')}]\n\n{f.get('issue','')}\n\n"
             f"**Causation:** {f.get('causation','')}\n\n**Fix:** {f.get('fix','')}")
-    ln = anchor(f) if f.get("file") else None
-    if ln:
-        if f.get("line") and int(f["line"]) != int(ln):
-            print("[rc6] re-anchored %s:%s -> :%s (snippet match)" % (f["file"], f["line"], ln),
+    target_file, ln = anchor(f) if f.get("file") else (None, None)
+    if target_file and ln:
+        if target_file != f.get("file"):
+            print("[rc6] relocated across files %s:%s -> %s:%s (unique exact snippet match)"
+                  % (f["file"], f.get("line"), target_file, ln), file=sys.stderr)
+        elif f.get("line") and int(f["line"]) != int(ln):
+            print("[rc6] re-anchored %s:%s -> :%s (snippet match)" % (target_file, f["line"], ln),
                   file=sys.stderr)
-        comments.append({"path": f["file"], "line": int(ln), "side": "RIGHT", "body": body})
+        comments.append({"path": target_file, "line": int(ln), "side": "RIGHT", "body": body})
     else:
         # un-anchorable: goes in the review body instead of being silently dropped
         orphan.append(("`%s:%s` — " % (f.get("file","?"), f.get("line","?"))) + body)
@@ -2159,6 +2466,20 @@ if isinstance(es, dict) and es:
         exec_lines.append("- **QA manual sugerido:**")
         for q in qa_list[:4]:
             exec_lines.append(f"  - [ ] {q}")
+    pd_list = [str(d).strip() for d in (es.get("product_decisions") or []) if str(d).strip()]
+    if pd_list:
+        exec_lines.append("- **Decisões de produto / escopo detectadas:**")
+        for d in pd_list[:3]:
+            exec_lines.append(f"  - {d}")
+    bd_list = [b for b in (es.get("behavior_deltas") or []) if isinstance(b, dict) and str(b.get("aspect") or "").strip() and (str(b.get("before") or "").strip() or str(b.get("after") or "").strip())]
+    if bd_list:
+        def _md_cell(val):
+            return re.sub(r"\s*\n+\s*", " ", str(val or "").strip()).replace("|", "\\|")
+        exec_lines.append("")
+        exec_lines.append("| Aspecto | Antes | Depois |")
+        exec_lines.append("|---|---|---|")
+        for b in bd_list[:4]:
+            exec_lines.append(f"| {_md_cell(b.get('aspect'))} | {_md_cell(b.get('before'))} | {_md_cell(b.get('after'))} |")
     exec_block = "\n".join(exec_lines) + "\n\n"
 
 tca = merged.get("test_coverage_alert")

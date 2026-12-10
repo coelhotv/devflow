@@ -302,24 +302,32 @@ for line in open(verdicts_f, encoding='utf-8'):
     try: verdict[int(i)] = (outcome, evidence)
     except ValueError: continue
 
-# C4.1: diff line index for comment-only check
+# C4.1: diff line index for comment-only and Ground A (out_of_diff_scope) checks
 diff_file = os.environ.get('RC6_DIFF_FILE', '')
 line_idx = {}
+added_lines_idx = {}
 if diff_file and os.path.isfile(diff_file):
     cur, rline = None, 0
     for raw in open(diff_file, encoding='utf-8', errors='replace'):
         if raw.startswith('+++ b/'):
-            cur = raw[6:].rstrip('\n'); line_idx.setdefault(cur, []); continue
+            cur = raw[6:].rstrip('\n')
+            line_idx.setdefault(cur, [])
+            added_lines_idx.setdefault(cur, [])
+            continue
         if raw.startswith('@@'):
             m = re.search(r'\+(\d+)', raw)
             rline = int(m.group(1)) if m else 0; continue
         if cur is None or raw.startswith(('---', 'diff --git', 'index ', '\\')): continue
         if raw.startswith('+'):
-            line_idx[cur].append((rline, raw[1:].rstrip('\n'))); rline += 1
+            txt = raw[1:].rstrip('\n')
+            line_idx[cur].append((rline, txt))
+            added_lines_idx[cur].append((rline, txt))
+            rline += 1
         elif raw.startswith('-'):
             pass
         elif raw.startswith(' '):
             line_idx[cur].append((rline, raw[1:].rstrip('\n'))); rline += 1
+diff_files = set(line_idx.keys())
 
 def is_pure_comment(fpath, text):
     st = (text or '').strip()
@@ -335,6 +343,22 @@ def is_pure_comment(fpath, text):
 def norm_text(s):
     s = unicodedata.normalize('NFD', s or '')
     return ''.join(c for c in s if unicodedata.category(c) != 'Mn').lower()
+
+def has_security_manipulation_veto(claim_txt):
+    return bool(re.search(r'prompt injection|review manipulation|manipulacao|ignore previous', claim_txt))
+
+def has_unique_added_relocation(raw_snip, orig_file):
+    snip = re.sub(r'^[+\-\s]*\d+\s*\|\s?', '', (raw_snip or '').strip()).strip()
+    if len(snip) < 12:
+        return False
+    hits = []
+    for af, lines in added_lines_idx.items():
+        if af == orig_file:
+            continue
+        for n, t in lines:
+            if t.strip() == snip:
+                hits.append((af, n))
+    return len(hits) == 1
 
 # C4.2: known R-NNN / AP-NNN IDs in .agent/memory
 repo_root = os.environ.get('RC6_REPO_ROOT', '')
@@ -382,6 +406,16 @@ kept = []
 for i, f in enumerate(findings):
     c = cls.get(i, '')
     outcome, evidence = verdict.get(i, ('NOT_RUN', ''))
+    claim_txt = norm_text((f.get('issue') or '') + ' ' + (f.get('causation') or ''))
+
+    # F1.3: Ground A deterministic check (out_of_diff_scope) with security veto + RelocateAcrossFiles rescue
+    if outcome != 'REFUTED' and diff_files:
+        fpath = f.get('file') or ''
+        if fpath and fpath not in diff_files:
+            if not has_security_manipulation_veto(claim_txt) and not has_unique_added_relocation(f.get('snippet') or '', fpath):
+                outcome = 'REFUTED'
+                evidence = 'arquivo %s não possui hunks no diff auditado (%d arquivo(s) no diff); FULL FILES / EXTERNAL CALLEES / PR MANIFEST são contexto read-only (Ground A)' % (fpath, len(diff_files))
+                c = 'out_of_diff_scope'
 
     # C4.1: comment-only deterministic refutation (only when not already refuted)
     if outcome != 'REFUTED' and line_idx:
@@ -398,8 +432,7 @@ for i, f in enumerate(findings):
                     ml, mt = min(hits, key=lambda p: abs(p[0] - int(claimed)))
                 else:
                     ml, mt = hits[0]
-                claim_txt = norm_text((f.get('issue') or '') + ' ' + (f.get('causation') or ''))
-                if is_pure_comment(fpath, mt) and not re.search(r'prompt injection|review manipulation|manipulacao|ignore previous', claim_txt):
+                if is_pure_comment(fpath, mt) and not has_security_manipulation_veto(claim_txt):
                     outcome = 'REFUTED'
                     evidence = 'diff %s:%d é puramente comentário/JSDoc (%s); SCOPE DISCIPLINE proíbe findings sobre comentários' % (fpath, ml, mt.strip()[:100])
                     c = 'comment_only'

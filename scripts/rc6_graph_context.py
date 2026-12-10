@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -95,12 +96,28 @@ def is_test_path(path: str) -> bool:
         or "/__mocks__/" in path
         or ".test." in path
         or ".spec." in path
+        or (path.endswith(".py") and (os.path.basename(path).startswith("test_") or path.endswith("_test.py") or "/tests/" in "/" + path))
+        or bool(re.search(r"Tests?\.(kt|swift)$", path))
+        or "/src/test/" in "/" + path
+        or "/androidTest/" in "/" + path
     )
 
 
 def subject_of_test(path: str) -> str:
-    base = re.sub(r"\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$", r".\2", path)
-    return base.replace("/__tests__/", "/")
+    base = re.sub(r"\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|sql|sh|py|kt|kts|swift)$", r".\2", path).replace("/__tests__/", "/")
+    if base.endswith(".py"):
+        if "/tests/" in "/" + base:
+            base = ("/" + base).replace("/tests/", "/").lstrip("/")
+        d, fn = os.path.split(base)
+        if fn.startswith("test_") and len(fn) > 8:
+            fn = fn[5:]
+        elif fn.endswith("_test.py") and len(fn) > 8:
+            fn = fn[:-8] + ".py"
+        base = os.path.join(d, fn) if d else fn
+    elif re.search(r"Tests?\.(kt|swift)$", base):
+        base = re.sub(r"Tests?\.(kt|swift)$", r".\1", base)
+        base = ("/" + base).replace("/src/androidTest/", "/src/main/").replace("/src/test/", "/src/main/").replace("/Tests/", "/Sources/").lstrip("/")
+    return base
 
 
 def load_wiring(repo_root: str) -> dict | None:
@@ -401,8 +418,16 @@ def cmd_chunk(diff_path: str, workdir: str, budget: int, repo_root: str, graph_m
         if sb != path and sb in fset:
             adj[path][sb] = max(adj[path].get(sb, 0), 3)
             adj[sb][path] = max(adj[sb].get(path, 0), 3)
-        elif sb != path and os.path.isfile(os.path.join(repo_root, sb)) and not is_test_path(sb):
-            ext_out[path][sb] = max(ext_out[path][sb], 3)
+        elif sb != path:
+            if is_test_path(path):
+                sb_base = os.path.basename(sb)
+                cands = [c for c in fset if c != path and not is_test_path(c) and os.path.basename(c) == sb_base]
+                if len(cands) == 1:
+                    cand = cands[0]
+                    adj[path][cand] = max(adj[path].get(cand, 0), 3)
+                    adj[cand][path] = max(adj[cand].get(path, 0), 3)
+            if os.path.isfile(os.path.join(repo_root, sb)) and not is_test_path(sb):
+                ext_out[path][sb] = max(ext_out[path][sb], 3)
 
         src_text = _read_text_for_file(repo_root, path, _added_lines_from_block(text))
         if not src_text:
@@ -984,9 +1009,540 @@ def cmd_contracts(diff_path: str, files_path: str, repo_root: str, max_bytes: in
         sys.stdout.write(header + "".join(out_lines))
 
 
+# ---------------------------------------------------------------------------
+# Fase 2: Surgical old-side context (base definitions & removed-export callers)
+# ---------------------------------------------------------------------------
+
+_GENERIC_OLD_SYMBOLS = frozenset({
+    "data", "item", "type", "name", "value", "props", "state", "error", "result",
+    "index", "config", "options", "handler", "default", "render", "setup", "init",
+    "main", "test", "spec",
+})
+
+_OLD_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+_JS_EXPORT_SYM_RE = re.compile(
+    r"^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|const|let|var|class|type|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_PY_TOP_SYM_RE = re.compile(r"^(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_SH_FUNC_SYM_RE = re.compile(r"^\s*function\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+
+_DEF_HEADER_PATTERNS = (
+    re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|interface|type|enum)\b"),
+    re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_][A-Za-z0-9_]*\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>"),
+    re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:async\s+)?function\b"),
+    re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_][A-Za-z0-9_]*\b"),
+    re.compile(r"^\s*function\s+[A-Za-z_][A-Za-z0-9_]*\b"),
+    re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)\s*\{"),
+    re.compile(r"^\s*(?:(?:public|private|protected|static|async|override|readonly)\s+)*[A-Za-z_][A-Za-z0-9_]*\s*\([^;]*\)\s*(?::\s*[^{;]+)?\{\s*$"),
+)
+
+
+def _load_cands_drops(cands_tsv_path: str) -> dict[str, int]:
+    drops_by_path: dict[str, int] = {}
+    if not cands_tsv_path:
+        return drops_by_path
+    try:
+        text = Path(cands_tsv_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return drops_by_path
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 4:
+            continue
+        try:
+            drops = int(parts[0])
+        except ValueError:
+            continue
+        path = parts[3].strip()
+        if path:
+            drops_by_path[path] = max(drops_by_path.get(path, 0), drops)
+    return drops_by_path
+
+
+def _parse_diff_for_old_context(diff_text: str) -> list[dict]:
+    files: list[dict] = []
+    cur: dict | None = None
+    cur_hunk: dict | None = None
+
+    def flush_hunk() -> None:
+        nonlocal cur_hunk
+        if cur is not None and cur_hunk is not None:
+            cur["hunks"].append(cur_hunk)
+            cur_hunk = None
+
+    def flush_file() -> None:
+        nonlocal cur
+        flush_hunk()
+        if cur is not None:
+            if not cur["old_path"] and cur["rename_from"]:
+                cur["old_path"] = cur["rename_from"]
+            if not cur["new_path"] and cur["rename_to"]:
+                cur["new_path"] = cur["rename_to"]
+            files.append(cur)
+            cur = None
+
+    for raw in diff_text.splitlines():
+        if raw.startswith("diff --git "):
+            flush_file()
+            cur = {
+                "old_path": "",
+                "new_path": "",
+                "rename_from": "",
+                "rename_to": "",
+                "hunks": [],
+                "minus_total": 0,
+                "plus_total": 0,
+            }
+        elif cur is None:
+            continue
+        elif raw.startswith("rename from "):
+            cur["rename_from"] = raw[len("rename from "):].strip()
+        elif raw.startswith("rename to "):
+            cur["rename_to"] = raw[len("rename to "):].strip()
+        elif raw.startswith("--- "):
+            p = raw[4:].strip()
+            cur["old_path"] = "" if p == "/dev/null" else (p[2:] if p.startswith("a/") else p)
+        elif raw.startswith("+++ "):
+            p = raw[4:].strip()
+            cur["new_path"] = "" if p == "/dev/null" else (p[2:] if p.startswith("b/") else p)
+        elif raw.startswith("@@ "):
+            m = _OLD_HUNK_RE.match(raw)
+            if m:
+                flush_hunk()
+                old_s = int(m.group(1))
+                cur_hunk = {
+                    "old_start": old_s,
+                    "old_len": int(m.group(2) or "1"),
+                    "hunk_ctx": m.group(5).strip(),
+                    "cur_old_line": old_s,
+                    "minus_old_lines": [],
+                    "minus_lines": [],
+                    "plus_lines": [],
+                }
+        elif cur_hunk is not None:
+            if raw.startswith("-") and not raw.startswith("---"):
+                cur_hunk["minus_old_lines"].append(cur_hunk["cur_old_line"])
+                cur_hunk["cur_old_line"] += 1
+                cur_hunk["minus_lines"].append(raw[1:])
+                cur["minus_total"] += 1
+            elif raw.startswith("+") and not raw.startswith("+++"):
+                cur_hunk["plus_lines"].append(raw[1:])
+                cur["plus_total"] += 1
+            elif raw.startswith(" "):
+                cur_hunk["cur_old_line"] += 1
+
+    flush_file()
+    return files
+
+
+def _git_show_lines(repo_root: str, base_ref: str, rel_path: str) -> list[str]:
+    if not base_ref or not rel_path:
+        return []
+    try:
+        res = subprocess.run(
+            ["git", "-C", repo_root, "show", f"{base_ref}:{rel_path}"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return []
+    if res.returncode != 0 or not res.stdout:
+        return []
+    return res.stdout.splitlines()
+
+
+def _braces_close_before(lines: list[str], start_idx: int, target_idx: int) -> bool:
+    depth = 0
+    seen_open = False
+    for idx in range(start_idx, target_idx):
+        in_q: str | None = None
+        escape = False
+        for ch in lines[idx]:
+            if escape:
+                escape = False
+                continue
+            if ch == "\\" and in_q is not None:
+                escape = True
+                continue
+            if in_q is not None:
+                if ch == in_q:
+                    in_q = None
+                continue
+            if ch in ("'", '"', "`"):
+                in_q = ch
+            elif ch == "{":
+                depth += 1
+                seen_open = True
+            elif ch == "}":
+                depth -= 1
+        if seen_open and depth <= 0:
+            return True
+    return False
+
+
+def _extract_base_definition(
+    base_lines: list[str],
+    old_path: str,
+    target_old_line: int,
+    old_start: int,
+    old_len: int,
+    hunk_ctx: str,
+) -> tuple[int, int, int]:
+    """Locate the enclosing function/class/block in base_lines, bounded to <= 45 lines."""
+    n = len(base_lines)
+    hunk_start_idx = max(0, min(n - 1, old_start - 1))
+    target_idx = max(0, min(n - 1, target_old_line - 1))
+    is_py = old_path.endswith(".py")
+
+    def_idx: int | None = None
+    target_line = base_lines[target_idx]
+    target_indent = len(target_line) - len(target_line.lstrip()) if target_line.strip() else 10**6
+
+    scan_floor = max(0, target_idx - 100)
+    for idx in range(target_idx, scan_floor - 1, -1):
+        line = base_lines[idx]
+        if not any(p.search(line) for p in _DEF_HEADER_PATTERNS):
+            continue
+        if is_py:
+            cand_indent = len(line) - len(line.lstrip())
+            if idx < target_idx and cand_indent >= target_indent:
+                continue
+            def_idx = idx
+            break
+        if idx < target_idx and _braces_close_before(base_lines, idx, target_idx):
+            continue
+        def_idx = idx
+        break
+
+    if def_idx is None and hunk_ctx:
+        ctx_head = hunk_ctx.strip()
+        if len(ctx_head) >= 4:
+            for idx in range(target_idx, scan_floor - 1, -1):
+                if ctx_head in base_lines[idx]:
+                    def_idx = idx
+                    break
+
+    if def_idx is None:
+        def_idx = max(0, target_idx - 3)
+
+    if target_idx - def_idx >= 45:
+        slice_start = max(def_idx, target_idx - 10)
+        slice_end = min(n - 1, slice_start + 44)
+        return def_idx, slice_start + 1, slice_end + 1
+
+    max_end = min(n - 1, def_idx + 44)
+    if is_py:
+        def_indent = len(base_lines[def_idx]) - len(base_lines[def_idx].lstrip())
+        end_idx = def_idx
+        for j in range(def_idx + 1, max_end + 1):
+            l = base_lines[j]
+            if not l.strip():
+                continue
+            ind = len(l) - len(l.lstrip())
+            if ind <= def_indent:
+                break
+            end_idx = j
+    else:
+        depth = 0
+        seen_open = False
+        end_idx = def_idx
+        for j in range(def_idx, max_end + 1):
+            in_q: str | None = None
+            escape = False
+            for ch in base_lines[j]:
+                if escape:
+                    escape = False
+                    continue
+                if ch == "\\" and in_q is not None:
+                    escape = True
+                    continue
+                if in_q is not None:
+                    if ch == in_q:
+                        in_q = None
+                    continue
+                if ch in ("'", '"', "`"):
+                    in_q = ch
+                elif ch == "{":
+                    depth += 1
+                    seen_open = True
+                elif ch == "}":
+                    depth -= 1
+            end_idx = j
+            if seen_open and depth <= 0:
+                break
+
+        if not seen_open:
+            hunk_end_idx = min(n - 1, hunk_start_idx + max(1, old_len) - 1)
+            end_idx = min(max_end, max(end_idx, hunk_end_idx))
+
+    end_idx = max(def_idx, min(max_end, end_idx))
+    return def_idx, def_idx + 1, end_idx + 1
+
+
+def _detect_removed_symbols(file_entry: dict) -> list[str]:
+    path = file_entry["old_path"] or file_entry["new_path"]
+    ext = os.path.splitext(path)[1].lower()
+    seen: set[str] = set()
+    out: list[str] = []
+
+    for h in file_entry["hunks"]:
+        for line in h["minus_lines"]:
+            sym = ""
+            if ext in JS_EXTS or not ext:
+                m = _JS_EXPORT_SYM_RE.match(line)
+                if m:
+                    sym = m.group(1)
+            if not sym and (ext == ".py" or not ext):
+                m = _PY_TOP_SYM_RE.match(line)
+                if m:
+                    sym = m.group(1)
+            if not sym and (ext in (".sh", ".bash") or not ext):
+                m = _SH_FUNC_SYM_RE.match(line)
+                if m:
+                    sym = m.group(1)
+            if not sym:
+                continue
+            low = sym.lower()
+            if (
+                len(sym) < 4
+                or sym in JS_KEYWORDS
+                or low in _STOP_SYMBOLS
+                or low in _GENERIC_OLD_SYMBOLS
+                or sym in seen
+            ):
+                continue
+            seen.add(sym)
+            out.append(sym)
+    return out
+
+
+def _symbol_absent_post_change(repo_root: str, file_entry: dict, sym: str) -> bool:
+    pat = re.compile(rf"\b{re.escape(sym)}\b")
+    new_path = file_entry["new_path"]
+    if new_path:
+        full_new = os.path.join(repo_root, new_path)
+        if os.path.isfile(full_new):
+            try:
+                post_text = Path(full_new).read_text(encoding="utf-8", errors="replace")
+                return not pat.search(post_text)
+            except OSError:
+                pass
+    for h in file_entry["hunks"]:
+        for pl in h["plus_lines"]:
+            if pat.search(pl):
+                return False
+    return True
+
+
+def _grep_head_outside_chunk(
+    repo_root: str,
+    sym: str,
+    chunk_files_set: set[str],
+) -> list[str] | None:
+    try:
+        res = subprocess.run(
+            ["git", "-C", repo_root, "grep", "-n", "-w", sym, "HEAD"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode not in (0, 1):
+        return None
+    if res.returncode == 1 or not res.stdout:
+        return []
+
+    refs: list[str] = []
+    for raw in res.stdout.splitlines():
+        # Format: HEAD:<path>:<line>:<text>
+        parts = raw.split(":", 3)
+        if len(parts) < 4:
+            continue
+        _, mpath, lno, content = parts
+        if mpath in chunk_files_set:
+            continue
+        snippet = content.strip()
+        if len(snippet) > 120:
+            snippet = snippet[:117] + "..."
+        refs.append(f"- {mpath}:{lno}: {snippet}")
+        if len(refs) >= 10:
+            break
+    return refs
+
+
+def cmd_old_context(
+    diff_path: str,
+    files_path: str,
+    repo_root: str,
+    base_ref: str,
+    max_bytes: int,
+    cands_tsv_path: str = "",
+) -> None:
+    if max_bytes <= 0:
+        return
+    try:
+        diff_text = Path(diff_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    if not diff_text.strip():
+        return
+
+    chunk_files: list[str] = []
+    if files_path:
+        try:
+            chunk_files = [
+                l.strip()
+                for l in Path(files_path).read_text(encoding="utf-8", errors="replace").splitlines()
+                if l.strip()
+            ]
+        except OSError:
+            chunk_files = []
+    chunk_files_set = set(chunk_files)
+
+    parsed_files = _parse_diff_for_old_context(diff_text)
+    if chunk_files_set:
+        selected_files = [
+            f for f in parsed_files
+            if (f["new_path"] and f["new_path"] in chunk_files_set)
+            or (not f["new_path"] and f["old_path"] in chunk_files_set)
+            or (f["old_path"] and f["old_path"] in chunk_files_set)
+        ]
+    else:
+        selected_files = parsed_files
+        chunk_files_set = {f["new_path"] or f["old_path"] for f in selected_files if f["new_path"] or f["old_path"]}
+
+    if not selected_files:
+        return
+
+    has_minus = any(f["minus_total"] > 0 for f in selected_files)
+    has_edited_rename = any(
+        f["rename_from"] and f["rename_to"] and f["rename_from"] != f["rename_to"]
+        and (f["minus_total"] > 0 or f["plus_total"] > 0)
+        for f in selected_files
+    )
+    if not has_minus and not has_edited_rename:
+        return
+
+    drops_by_path = _load_cands_drops(cands_tsv_path)
+    blocks: list[str] = []
+    base_lines_cache: dict[str, list[str]] = {}
+    seen_base_defs: set[tuple[str, int]] = set()
+    seen_base_spans: set[tuple[str, int, int]] = set()
+    checked_symbols: set[str] = set()
+
+    # Behavior 1: Base function definition on rewrites/renames/drops
+    for f in selected_files:
+        if f["minus_total"] == 0:
+            continue
+        old_path = f["old_path"]
+        new_path = f["new_path"]
+        if not old_path:
+            continue
+        has_drops = drops_by_path.get(new_path, 0) > 0 or drops_by_path.get(old_path, 0) > 0
+        is_edited_rename = bool(
+            f["rename_from"] and f["rename_to"] and f["rename_from"] != f["rename_to"]
+            and (f["minus_total"] > 0 or f["plus_total"] > 0)
+        )
+        has_big_delete = any(len(h["minus_lines"]) >= 15 for h in f["hunks"])
+        if not (has_drops or is_edited_rename or has_big_delete):
+            continue
+
+        if old_path not in base_lines_cache:
+            base_lines_cache[old_path] = _git_show_lines(repo_root, base_ref, old_path)
+        blines = base_lines_cache[old_path]
+        if not blines:
+            continue
+
+        for h in f["hunks"]:
+            if not h["minus_old_lines"]:
+                continue
+            for m_line in h["minus_old_lines"]:
+                def_idx, st, en = _extract_base_definition(
+                    blines,
+                    old_path,
+                    m_line,
+                    h["old_start"],
+                    h["old_len"],
+                    h["hunk_ctx"],
+                )
+                def_key = (old_path, def_idx)
+                span_key = (old_path, st, en)
+                if def_key in seen_base_defs or span_key in seen_base_spans:
+                    continue
+                seen_base_defs.add(def_key)
+                seen_base_spans.add(span_key)
+                body_lines = [f"{ln}: {blines[ln - 1]}" for ln in range(st, en + 1)]
+                blocks.append(f"### BASE DEFINITION: {old_path}:{st}-{en}\n" + "\n".join(body_lines) + "\n")
+
+    # Behavior 2: Removed exported symbols & callers in HEAD
+    for f in selected_files:
+        if f["minus_total"] == 0:
+            continue
+        origin_path = f["old_path"] or f["new_path"]
+        for sym in _detect_removed_symbols(f):
+            if sym in checked_symbols or len(checked_symbols) >= 15:
+                continue
+            if not _symbol_absent_post_change(repo_root, f, sym):
+                continue
+            checked_symbols.add(sym)
+            refs = _grep_head_outside_chunk(repo_root, sym, chunk_files_set)
+            if refs is None:
+                continue
+            if refs:
+                blocks.append(
+                    f"### REMOVED EXPORT: {sym} (from {origin_path})\n"
+                    + "\n".join(refs)
+                    + "\n"
+                )
+            else:
+                blocks.append(
+                    f"### REMOVED EXPORT: {sym} (from {origin_path})\n"
+                    "- 0 remaining references in HEAD outside chunk\n"
+                )
+
+    if not blocks:
+        return
+
+    header = "===== OLD-SIDE CONTEXT (base definitions & removed-export callers) =====\n"
+    header_b = len(header.encode("utf-8"))
+    if header_b >= max_bytes:
+        return
+
+    out_parts: list[str] = []
+    used_bytes = header_b
+    for blk in blocks:
+        sep = "\n" if out_parts else ""
+        piece = sep + blk
+        pb = len(piece.encode("utf-8"))
+        if used_bytes + pb > max_bytes:
+            if not out_parts:
+                avail = max_bytes - used_bytes
+                if avail > 64:
+                    clipped = piece.encode("utf-8")[:avail].decode("utf-8", errors="ignore")
+                    if "\n" in clipped:
+                        clipped = clipped.rsplit("\n", 1)[0] + "\n"
+                    if clipped:
+                        out_parts.append(clipped)
+            break
+        out_parts.append(piece)
+        used_bytes += pb
+
+    if out_parts:
+        payload = header + "".join(out_parts)
+        if len(payload.encode("utf-8")) <= max_bytes:
+            sys.stdout.write(payload)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        sys.stderr.write("usage: rc6_graph_context.py <chunk|callees|annotate-diff|contracts> ...\n")
+        sys.stderr.write("usage: rc6_graph_context.py <chunk|callees|annotate-diff|contracts|old-context> ...\n")
         return 2
     cmd = argv[1]
     if cmd == "chunk":
@@ -1010,6 +1566,12 @@ def main(argv: list[str]) -> int:
         if len(argv) < 6:
             return 2
         cmd_contracts(argv[2], argv[3], argv[4], int(argv[5]))
+        return 0
+    if cmd == "old-context":
+        if len(argv) < 7:
+            return 2
+        cands_tsv = argv[7] if len(argv) > 7 else ""
+        cmd_old_context(argv[2], argv[3], argv[4], argv[5], int(argv[6]), cands_tsv)
         return 0
     sys.stderr.write(f"unknown subcommand: {cmd}\n")
     return 2

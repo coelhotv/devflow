@@ -37,4 +37,14 @@ printf 'src/components/ui.js\n' > "$SYN/chunk_1.files"
 printf 'src/__tests__/ui.test.js\n' > "$SYN/chunk_2.files"
 SYN_TIERS="$(python3 "$HERE/../scripts/rank_chunks.py" "$SYN" 3 8 20 | sed -n 4p)"
 [ "$SYN_TIERS" = "0:HOT|1:NORMAL|2:COLD" ] && echo "  ok   tiers sintéticos: $SYN_TIERS" || { echo "  FAIL tiers sintéticos: $SYN_TIERS"; fail=1; }
+
+# Caso sintético poliglota: .sql e Mod.kt -> HOT; 136_tok.test.sql e test_worker.py -> COLD
+PSYN="$(mktemp -d)"; trap 'rm -rf "$WORK" "$SYN" "$PSYN"' EXIT
+printf '0\t4\t0\tsupabase/migrations/136_tok.sql\n0\t4\t0\tandroid/src/main/java/Mod.kt\n0\t4\t0\tsupabase/tests/136_tok.test.sql\n0\t4\t0\ttests/test_worker.py\n' > "$PSYN/cands.tsv"
+printf 'supabase/migrations/136_tok.sql\n' > "$PSYN/chunk_0.files"
+printf 'android/src/main/java/Mod.kt\n' > "$PSYN/chunk_1.files"
+printf 'supabase/tests/136_tok.test.sql\n' > "$PSYN/chunk_2.files"
+printf 'tests/test_worker.py\n' > "$PSYN/chunk_3.files"
+PSYN_TIERS="$(python3 "$HERE/../scripts/rank_chunks.py" "$PSYN" 4 8 20 | sed -n 4p)"
+[ "$PSYN_TIERS" = "0:HOT|1:HOT|2:COLD|3:COLD" ] && echo "  ok   tiers sintéticos poliglotas: $PSYN_TIERS" || { echo "  FAIL tiers sintéticos poliglotas: $PSYN_TIERS"; fail=1; }
 exit $fail
