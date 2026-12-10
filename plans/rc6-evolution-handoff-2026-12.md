@@ -1,8 +1,8 @@
 # Handoff Técnico — Evolução do `RC6` (`ai-review.sh`) no `DEVFLOW` × `DosIQ`
 
 > **Propósito:** Dar contexto completo e verificado para uma sessão *fresh* que vai avaliar e comparar o `RC6` atual com outras abordagens/ferramentas de code review, sem precisar re-investigar o histórico em 3 repositórios.
-> **Data do handoff:** `2026-12-09`
-> **Escopo das evoluções documentadas:** `DEVFLOW` `v3.4.1 → v3.5.0` (e `HEAD` atual `fdda0c5`, `v3.6.0`) + memória `dosiq-moat` (`612/612` Review Cards) + padrão `dosiq` (`AI_REVIEW.md v1.5.0`).
+> **Data do handoff:** `2026-12-10`
+> **Escopo das evoluções documentadas:** `DEVFLOW` `v3.4.1 → v3.8.0` + memória `dosiq-moat` (`612/612` Review Cards) + padrão `dosiq` (`AI_REVIEW.md v1.5.0`).
 
 ---
 
@@ -35,8 +35,9 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
   - `scripts/lib/engine-core.sh` (`@core 1.3.0`) — invocação headless, retry/backoff/breaker, detecção de truncamento e egress guard PII.
   - `scripts/rc6_graph_context.py` — `B1` (`chunk` por grafo), `B2` (`callees`), `B3` (`annotate-diff`), `B4` (`contracts`).
   - `scripts/rank_chunks.py` — `C2` (`HOT`/`NORMAL`/`COLD`) e cap `RC6_MAX_CHUNKS=8`.
-  - `scripts/reflect-gate.sh` — `C4` pós-processador determinístico (`compile` via `tsc`, `schema` via PostgREST, `comment_only`, `rule_id_warning`, `corroborated_by_tool` `tsc`/`eslint`).
+  - `scripts/reflect-gate.sh` — `C4` pós-processador determinístico (`compile` via `tsc`, `schema` via PostgREST, `comment_only`, `out_of_diff_scope` / `Ground A`, `rule_id_warning`, `corroborated_by_tool` `tsc`/`eslint`).
   - `scripts/second-opinion.sh` — `C6` segunda opinião fria sobre `spec`/`plan`/`analysis` (`--tier2`, grounding limitado).
+  - `references/lang-cards/*.md` — 6 *Language Rule Cards* condicionais (`sql`, `shell`, `python`, `swift`, `kotlin`, `github-workflows`; `0 B` de overhead em PRs JS/TS).
   - `skills/devflow-code/SKILL.md` — protocolo `C1` (inclui `REVIEW CARDS QUICK-REF`), `RC5`, `RC6` e *Regra de Desempate*.
 - **Seletor & Compilação (`dosiq`):**
   - `scripts/select-rules.mjs` — seletor zero-deps (`--paths`, `--related-paths`, `--diff-file`, `--format card|full`, `--limit`, `--no-graph`).
@@ -52,6 +53,8 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 - `RC6_CHUNK_SCOPE=1` (`A1`) · `RC6_SELECTOR=1` · `RC6_SELECTOR_FORMAT=card` (`A2`) · `RC6_SELECTOR_RELATED=1` (`A5`).
 - `RC6_GRAPH_CHUNK=1` (`B1`) · `RC6_CALLEES=1` (`B2`, cap `12000B`) · `RC6_DIFF_LINE_NUMS=1` (`B3`) · `RC6_CONTRACTS=1` (`B4`, cap `6000B`).
 - `RC6_ADAPTIVE_EFFORT=auto` (`C2`) · `RC6_REFLECT=annotate` (`C4`) · `RC6_LANG=pt-BR` · `RC6_RULE_GRAPH=0` (opt-in) · `RC6_SPEC_FILE=auto` (Pass B only, cap `3000B`).
+- `RC6_PR_MANIFEST=1` (`<=60` linhas / `3500B`) · `RC6_OLD_CONTEXT=1` (`<=4000B` chunk / `<=6000B` `CTXB`) · `RC6_POLYGLOT=1` (`.sql`, `.sh`, `.py`, `.swift`, `.kt`, `.kts`, `.github/workflows/*.{yml,yaml}` + `references/lang-cards/*.md`).
+- `RC6_PASSB_RICH_CTX=1` (`<=15` chunk Review Cards / `<=6500B` + contratos `B4` no `CTXB`) · `RC6_CLAUDE_MODEL=sonnet` default · `executive_summary` obrigatório em `SCHEMA`/`SCHEMA_B` (`product_decisions` e `behavior_deltas` obrigatórios em `SCHEMA_B`).
 
 ---
 
@@ -63,9 +66,10 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 | **Ciclo pré-`jev` `v3.4.2`** | `devflow` `0f023a3`, `f6f64fb`, `49f7af1` | `A1/A5` (seletor/DETAIL por chunk + `--related-paths`), `A2` (`--format card` default), `B1/B2` (grafo + callees), `B3/B4` (linhas `RIGHT` + contratos), `C2` (`HOT/NORMAL/COLD`), `RC6_ENGINE_AGY=0`, `RC6_LANG=pt-BR`, `C4` (`reflect-gate.sh` expandido) e `C6` (`second-opinion.sh` com grounding). |
 | **Review Cards (`499 → 612/612`)** | `dosiq-moat` `414582f` (`499`), `483f621` (`612`) | Destilação offline em Mac mini com Ollama `gemma4:12b-mlx` (`card_only`): `1.152.339 B → 202.935 B` (`-82,4%`, média `~331 B`/card, `0` regressão no `C7`). |
 | **Virada de Produto `v3.5.0`** | `devflow` `39c8520` + `dosiq` `eff35d7c` | `executive_summary` opcional no schema + bloco **Resumo Executivo (Produto & Risco)** no PR (Pass B > Pass A); **Ext #9 (`Test Quality Audit`)**; alerta mecânico `test_coverage_alert` (`0` LLM); `RC6_SPEC_FILE` no Pass B (`<=3000B`); *Regra de Desempate* no `devflow-code`; receitas `C1`/`RC5` com `--format card` no `AI_REVIEW.md v1.5.0`. |
-| **Pós-ciclo (`v3.6.0`)** | `devflow` `fdda0c5` | Higiene de código, C5 linter-first, deflação de `automated_by` e piloto pre-smoke (fora do escopo direto do RC6, mas é o `HEAD` atual do repo). |
+| **Pós-ciclo (`v3.6.0`)** | `devflow` `fdda0c5` | Higiene de código, C5 linter-first, deflação de `automated_by` e piloto pre-smoke (fora do escopo direto do RC6). |
+| **Onda OCR × RC6 (`v3.6.1`–`v3.8.0`)** | *working tree / `§9`* | Fase 1 (`PR FILE MANIFEST`, `RelocateAcrossFiles`, `Ground A`), Fase 2 (`old-context`), Fase 3 (`RC6_POLYGLOT=1` + 6 `lang-cards`), Fase 4A/4B (síntese `B1 + Schema Product Decisions` em `sonnet` após spike de 32 runs). Ver **`§9`**. |
 
-> **Pendência técnica conhecida:** no `dosiq`, o commit `8038f93` que faz `scripts/compile-memory-index.mjs` ler automaticamente o sidecar `review_cards.json` ficou na branch `fix/128-a-fullscreen-sheet` (ainda não estava na `main` em `2026-11-26`). Na consolidação dos `612/612` cards em `dosiq-moat`, o merge do sidecar no `compiled_rules_index.json` foi aplicado logo após compilar.
+> **Sincronização `review_cards.json` (resolvida):** verificado em `dosiq` `main` via `node scripts/compile-memory-index.mjs --check` (`2026-12-09`): `compile-memory-index.mjs` (linhas `98–128`) já carrega e faz hash de `review_cards.json` automaticamente (`índice em dia (sourceHash a38be41c64f2…), 0 inválida(s)`, `612/612` cards).
 
 ---
 
@@ -83,6 +87,12 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
    - Descartado por exigir `32 GB+` de RAM (`20 GB` só de pesos).
 5. **Expandir o corpus `C7` com os PRs `#978`–`#997` agora:**
    - Adiado para evitar **viés circular** (os novos PRs foram revisados pelo próprio RC6 otimizado) e para preservar comparabilidade histórica do `C7`. Só criar um `corpus v2` / `holdout` quando houver `5–10` falsos negativos reais (bugs que escaparam para QA/prod) ou novos FPs recorrentes.
+6. **Restrição exclusivamente *cross-chunk* no `PASSB_FOCUS` (`NO-GO` em `2026-12-10`, spike `4A`):**
+   - O braço `B2` (`PASSB_FOCUS_V2` pedindo para ignorar achados locais de 1 linha) derrubou o recall total de `17` (`B1`) para `11` findings (`-35%`) e colapsou no PR `#979` (`0` findings + `"summary": "placeholder"` vs `4` findings reais no `B1`).
+   - **Decisão:** manter `PASSB_FOCUS` generalista (`B1`), adicionando apenas as cláusulas anti-FP de `PR FILE MANIFEST` e `SPEC -> product_decisions`.
+7. **Promover `claude opus` como default do Pass B (`NO-GO` em `2026-12-10`, spike `4A`):**
+   - O braço `B3` (`opus` sobre `B1`) custou `$7.2776` (`$0.9097/PR` = `2,00×` o `$3.6350` do `B1 sonnet`), média `53.98s` (`1,58×` vs `34.25s` do `B1`), e saturou a janela `session_5h` do `maestro` até `100%` após apenas `5` chamadas (`+53 pp` junto a `11` `sonnet`, ~`6×` mais pressão de cota 5h por chamada que `sonnet`). Trouxe ganhos pontuais (`#980` Variante A `high`, `#993` lacuna de teste auth), mas regrediu em `#979` (`1` vs `4`), `#989` (`0` findings), `#991` (`1` vs `3`) e `#983` (`2` ruídos `low`).
+   - **Decisão:** manter `sonnet` como default do Pass B (`RC6_CLAUDE_MODEL=opus` apenas opt-in manual).
 
 ---
 
@@ -127,11 +137,15 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 3. A auditoria acima mede ação no nível do PR (`13/13` com commit de fix citando RC6), não precisão/FP individual de cada um dos `72` findings.
 
 ### 5.3. Suítes Offline do `RC6` (`devflow/tests/`, zero chamadas de LLM real)
-Última execução completa antes do bump de docs (`v3.5.0`, `task-1841`, `exit 0`):
-- `tests/rc6-executive-and-tests.test.sh`: `5/5`
-- `tests/rc6-coverage-types.test.sh`: `9/9`
-- `tests/rc6-resilience.test.sh`: `40/40`
+Última execução completa (`v3.8.0`, `2026-12-10`, `10/10` suítes `exit 0`):
+- `tests/rc6-executive-and-tests.test.sh`: `8/8`
+- `tests/rc6-coverage-types.test.sh`: `17/17`
+- `tests/test-rank-chunks.sh`: `10/10`
+- `tests/rc6-old-context.test.sh`: `5/5`
+- `tests/rc6-phase1-manifest-relocate.test.sh`: `6/6`
 - `tests/rc6-truncation-and-selector.test.sh`: `73/73`
+- `tests/rc6-resilience.test.sh`: `40/40`
+- `tests/rc6-post-fallback.test.sh`: `12/12`
 - `tests/no-core-shadowing.test.sh`: `5/5`
 - `tests/ai-review-no-agent.test.sh`: `3/3`
 - (Também existem `tests/second-opinion.test.sh` `30/30` e `scripts/reflect-test.sh`, rodados na `v3.4.2`.)
@@ -145,7 +159,7 @@ Ao comparar o `RC6` contra alternativas externas (CodeRabbit, Copilot PR Review,
 1. **Independência por construção (`NO TOOLS` + processo frio):** diferente de agentes de review que rodam no mesmo contexto ou com acesso a tools/bash sobre diff hostil, o RC6 isola o modelo (`--tools ""`, `--disable-slash-commands`, `--setting-sources ""`) e barra PII antes do egress.
 2. **Diversidade de vendor em Tier 2 a custo marginal `~$0`:** Pass A (`agy`/Gemini) + Pass B (`claude`) via OAuth local evita ponto cego correlacionado de modelo único sem pagar API por token.
 3. **Alavancagem dupla dos `Review Cards` (`612/612`):** o mesmo artefato compilado melhora o `RC6` e serve de referência rápida (`~4–5 KB`) para o coder em `C1` e `RC5`, prevenindo o bug antes do PR.
-4. **Cobertura honesta e explícita:** o RC6 nunca diz "approved/clean" em silêncio quando pula `.sql`/`.kt`/`.sh`, estoura `RC6_MAX_CHUNKS`, trunca Turn 1 ou perde um pass — ele marca `partial=true` e exige declaração humana da lacuna.
+4. **Cobertura honesta e explícita:** o RC6 nunca diz "approved/clean" em silêncio quando pula tipos fora dos globs (`.java`/`.m`/`.mm`), estoura `RC6_MAX_CHUNKS`, trunca Turn 1 ou perde um pass — ele marca `partial=true` e exige declaração humana da lacuna.
 5. **Interface calibrada para não-programador full-time:** o executivo de produto decide o merge com veredicto, risco de usuário e checklist de QA manual, apoiado pela *Regra de Desempate* (o coder não pode descartar `CRITICAL`/`HIGH` sem prova executável ou `arquivo:linha`).
 
 ---
@@ -153,11 +167,10 @@ Ao comparar o `RC6` contra alternativas externas (CodeRabbit, Copilot PR Review,
 ## 7. Limitações Conhecidas & Eixos de Comparação para a Próxima Sessão
 
 ### Limitações em aberto no `RC6` atual
-- **Tipos não-JS fora do loop principal:** `.sql`, `.swift`, `.kt`, `.py`, `.sh` continuam fora dos `CODE_GLOBS` do RC6 (dependem de gates L0 como `lint:migration-grants` e revisão humana).
 - **Recall de catálogo `A1_s@5` em `28,6%` (`nw_s@5` `53,6%`):** regras ainda dependem de `paths` + `diff_triggers` + `keywords`; mudanças puramente semânticas sem trigger lexical podem não subir ao Top-5.
 - **Tier 1 usa apenas Pass A (`agy`):** só Tier 2 tem diversidade `agy + claude` por padrão (e *Executive Summary* holístico sem consolidação por chunk).
 - **Sem análise *cross-PR* ou execução em sandbox no review:** o `reflect-gate` valida `tsc`/`eslint`/PostgREST, mas o RC6 em si é análise estática sobre diff + arquivos + callees (`1-hop`), não roda a suíte nem faz fuzzing do PR.
-- **Manutenção distribuída em 3 repos (`devflow`, `dosiq`, `dosiq-moat`):** exige disciplina de sincronização (ex.: `8038f93` ainda na branch do `dosiq`).
+- **Manutenção distribuída em 3 repos (`devflow`, `dosiq`, `dosiq-moat`):** exige disciplina de sincronização entre motor (`devflow`), seletor (`dosiq`) e memória (`dosiq-moat`).
 
 ### Matriz sugerida para comparar o `RC6` com outras abordagens
 Ao avaliar qualquer alternativa na nova sessão, pontuar os mesmos `7` eixos no mesmo conjunto de PRs reais (ex.: amostra de PRs do DosIQ com `real_bugs` e regras do catálogo):
@@ -179,3 +192,31 @@ Ao avaliar qualquer alternativa na nova sessão, pontuar os mesmos `7` eixos no 
   - `scratch/phase2_1_a6_spike_report.md` (spike `NO-GO` de embeddings).
   - `scratch/overnight_review_cards_report.md` (scorecard `611/612` + `C7`; `612/612` fechado após recuperação de `R-170`).
 - Case sheet executivo para comunicação externa: `/Users/coelhotv/Documents/linkedin-dosiq/case-sheet-rc6-ai-review-2026-12.md`.
+
+---
+
+## 9. Onda OCR × RC6 (v3.6.1 → v3.8.0, 2026-12-10)
+
+### Fases 1–3 (Infraestrutura de Escopo, Contexto Antigo & Cobertura Poliglota)
+- **Fase 1 (`v3.6.1`):**
+  - `PR FILE MANIFEST` (`RC6_PR_MANIFEST=1`, cap `60` linhas / `3500B`) lista todos os arquivos alterados (incluindo docs/SQL/não-código) como contexto somente-leitura para impedir FPs de "arquivo ausente do PR".
+  - `RelocateAcrossFiles` estrito no `--post` (`len(snip) >= 12` + unicidade exata em `(1 arquivo, 1 linha)` no diff do PR).
+  - `Ground A` (`out_of_diff_scope`) no `reflect-gate.sh` refuta deterministicamente achados em arquivos fora do diff auditado, com veto para `prompt injection`/`review manipulation` e resgate por ocorrência única no diff.
+- **Fase 2 (`v3.7.0`):**
+  - `rc6_graph_context.py old-context` (`RC6_OLD_CONTEXT=1`, cap `<=4000B`/chunk e `<=6000B` no `CTXB`): injeta `BASE DEFINITION` (`<=45` linhas) em `drops > 0`/renames/refactors `>=15` linhas + callers em `HEAD` de `REMOVED EXPORT`.
+- **Fase 3 (`v3.7.1`):**
+  - `RC6_POLYGLOT=1` (default ativo; `=0` restaura legado) inclui `.sql`, `.sh`, `.py`, `.swift`, `.kt`, `.kts` e `.github/workflows/*.{yml,yaml}` nos `CODE_GLOBS`, com `6` *Language Rule Cards* condicionais em `references/lang-cards/*.md` (`sql`, `shell`, `python`, `swift`, `kotlin`, `github-workflows`; `0 B` de overhead em PRs JS/TS).
+  - Pareamento `B1` estendido (`*.sql ↔ *.test.sql`, `py`, `kt`, `swift`) e ranking `HOT` em `rank_chunks.py`.
+  - Validação com `RC6_MEASURE=1` nos `5` PRs históricos do DosIQ: `#978` (`.kt`, `3` chunks `HOT`, `73.2–146.3 KB`), `#979` (`.sh`, `3` chunks `HOT`, `88.7–127.8 KB`), `#992` (`.sql`, `2` chunks `HOT`, `72.3–105.9 KB`), `#995` (`.sql`-only, `1` chunk `HOT`, `26.9 KB`) e `#997` (`.sql`, `2` chunks `HOT`, `101.3–113.2 KB`), todos `<= 150 KB`.
+
+### Fase 4A/4B (`v3.8.0`): Spike Fatorial de `32` Runs & Síntese Híbrida
+Spike fatorial offline em `8` PRs congelados (`#978`, `#979`, `#980`, `#983`, `#989`, `#991`, `#992`, `#993`) × `4` braços = `32` chamadas `claude` (com checkpoint idempotente e pacing via `~/git/maestro`):
+
+| Braço | Config | Sucesso | Findings (`c/h/m/l`) | FPs | Hits | Latência média | Custo total | Observação |
+|---|---|---|---|---:|---:|---:|---:|---|
+| **`B0`** | Baseline `sonnet` | `8/8` | `13` (`0C/0H/4M/9L`) | `1` (`#983` `R-295`) | `8` | `34.69s` | `$2.9863` | Base comparativa |
+| **`B1`** | `+CTXB` rico + `PASSB_FOCUS` V1 `sonnet` | `8/8` | **`17`** (`0C/0H/7M/10L`) | **`0`** | `9` | `34.25s` | `$3.6350` | `#983` limpo; `#979` `3→4`; `1` escape `"placeholder"` em `#989` (pré-schema obrigatório) |
+| **`B2`** | `+CTXB` rico + `PASSB_FOCUS_V2` + `SCHEMA v2` `sonnet` | `8/8` | `11` (`0C/0H/5M/6L`) | `0` | `9` | `29.46s` | `$3.6442` | Colapsou no `#979` (`0` findings + `"placeholder"`); `product_decisions` e `behavior_deltas` precisos em `6/6` PRs c/ `spec.md` e `[]` no `#992` |
+| **`B3`** | `B1 + opus` | `8/8` | `15` (`0C/1H/8M/6L`) | `1` (`#983` `R-314` + `2` ruídos `low`) | `10` | `53.98s` | `$7.2776` | Delta `maestro` até pausa automática: `session_5h` `5% → 100%`, `weekly` `26% → 34%` |
+
+- **Rollout (`v3.8.0`):** promovida a síntese híbrida **`B1 + Schema Product Decisions` (`sonnet`)** em `scripts/ai-review.sh`: `RC6_PASSB_RICH_CTX=1` (união deduplicada `<=15` Review Cards / `<=6500B` + contratos `B4` no `CTXB`), `PASSB_FOCUS` generalista (`B1`) + cláusulas anti-FP de manifesto/spec, `executive_summary` obrigatório em `SCHEMA`/`SCHEMA_B` (com `product_decisions` e `behavior_deltas` obrigatórios em `SCHEMA_B` e renderizados no `--post`), filtro anti-`"placeholder"` no merge e suíte `rc6-executive-and-tests.test.sh` ampliada para `8/8`.
