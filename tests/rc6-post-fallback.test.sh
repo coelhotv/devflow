@@ -64,6 +64,8 @@ case "$1 ${2:-}" in
       exit 1
     fi
     printf '{"id":1,"state":"COMMENTED"}\n' ;;
+  "api repos/:owner/:repo"*)
+    printf 'private\n' ;;
   "pr comment")
     cat > "$FAKE_DIR/gh.comment.body"
     if [ "${FAKE_GH_COMMENT:-ok}" = fail ]; then

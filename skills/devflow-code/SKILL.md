@@ -1027,6 +1027,7 @@ If there are ASK items → STOP and await operator decision. (Do not proceed to 
   o arquivo que mais importa caiu, **suba o teto antes de fatiar o PR** (dosiq 069 A2 / #971: teto 8 ⇒
   cobertura full).
 - **Resumo executivo & alerta de testes (v3.5.0):** o JSON pode incluir `executive_summary` (`user_impact`, `product_risk`, `risk_reason`, `verdict`, `manual_qa`, priorizando o Pass B em Tier 2), renderizado no topo do comentário do PR (`--post`). Quando arquivos críticos (`core/`, `services/`, `schemas/`, `shared-data/`, `storage/`, `api/`, `server/`) mudam sem nenhum arquivo de teste no PR, o merge emite `test_coverage_alert` (0 LLM) e exibe aviso no PR.
+- **Repositórios públicos — modo `receipt` *fail-closed* e relatório privado:** em repositórios `PUBLIC` (ou quando `gh api repos/:owner/:repo --jq .visibility` falhar em `RC6_POST_MODE=auto`), `ai-review.sh --post` publica no PR apenas o recibo mínimo (cabeçalho RC6, cobertura, contagens `introduced` `c/h/m/l`, zero inline, sem `total`/`pre_existing`/`selector.reason`/`manual_qa`) e grava o relatório completo em `.agent/reviews/pr-<N>.md` (*append-only* por rodada com bloco `Status`; desvia para `${TMPDIR:-/tmp}/rc6-reports/pr-<N>.md` `0700`/`0600` se `.agent` não estiver isolado). Resoluções e triagem ficam no `.md` privado — nunca copiar payloads ou memórias do vault para PR público.
 
 #### RC6 Reviewer Extensions (append to the reused RC5 checklist)
 
@@ -1142,7 +1143,8 @@ READ THE LAST STDERR LINE, then the JSON — they must say the same thing:
 If RC6 reports Critical/High with `introduced:true` → STOP and await operator decision (do not auto-fix,
 do not proceed). Findings with `introduced:false` (pre-existing latent bugs surfaced in touched code) are
 reported for triage but do NOT block THIS PR's merge — log them for a separate fix so the merge gate keys
-on regressions, not on debt the PR merely stood next to.
+on regressions, not on debt the PR merely stood next to. Em repositório público, achados de segurança
+`pre_existing` (`introduced:false`) disparam **STOP de divulgação pública** (não comentar no PR nem abrir Issue pública) — seguir `references/public-repo-security-ops.md` (Cenário 2 *local-first + fast-merge* ou Cenário 3 *GitHub Security Advisory* + *Temporary Private Fork*, com redação defensiva).
 
 **Regra de Desempate (Refutação de Achados `CRITICAL`/`HIGH`):**
 - Nenhum achado `CRITICAL` ou `HIGH` (`introduced:true`) do RC6 pode ser descartado como "falso positivo" apenas por argumento textual do agente autor.

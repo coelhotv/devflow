@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # DEVFLOW Setup Script v3.0.0
-# Usage: bash setup.sh <project-path> <project-name> <stack-csv> [--with-git-hook]
+# Usage: bash setup.sh <project-path> <project-name> <stack-csv> [--with-git-hook] [--public|--private] [--private-vault <path>]
 # Example: bash setup.sh ~/git/my-app "my-app" "react,vite,supabase,typescript"
 #
 # Idempotente (spec 002 / INV-1): nunca sobrescreve arquivo existente em .agent/. Rodar de novo
@@ -11,15 +11,44 @@ set -e
 DEVFLOW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # ─── Args ────────────────────────────────────────────────────────────────────
-PROJECT_PATH="${1:?Usage: setup.sh <project-path> <project-name> <stack-csv> [--with-git-hook]}"
-PROJECT_NAME="${2:?Usage: setup.sh <project-path> <project-name> <stack-csv> [--with-git-hook]}"
+PROJECT_PATH="${1:?Usage: setup.sh <project-path> <project-name> <stack-csv> [--with-git-hook] [--public|--private] [--private-vault <path>]}"
+PROJECT_NAME="${2:?Usage: setup.sh <project-path> <project-name> <stack-csv> [--with-git-hook] [--public|--private] [--private-vault <path>]}"
 STACK_CSV="${3:-unknown}"
 shift 3 2>/dev/null || true
 WITH_GIT_HOOK=0
-for a in "$@"; do
-  case "$a" in
-    --with-git-hook) WITH_GIT_HOOK=1 ;;
-    *) echo "flag desconhecida: $a" >&2; exit 2 ;;
+REPO_VISIBILITY_OVERRIDE=""
+PRIVATE_VAULT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --with-git-hook)
+      WITH_GIT_HOOK=1
+      shift ;;
+    --public)
+      if [ "$REPO_VISIBILITY_OVERRIDE" = "private" ]; then
+        echo "--public e --private sao mutuamente exclusivos" >&2; exit 2
+      fi
+      REPO_VISIBILITY_OVERRIDE="public"
+      shift ;;
+    --private)
+      if [ "$REPO_VISIBILITY_OVERRIDE" = "public" ]; then
+        echo "--public e --private sao mutuamente exclusivos" >&2; exit 2
+      fi
+      REPO_VISIBILITY_OVERRIDE="private"
+      shift ;;
+    --private-vault)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "--private-vault requer um caminho" >&2; exit 2
+      fi
+      PRIVATE_VAULT="$2"
+      shift 2 ;;
+    --private-vault=*)
+      PRIVATE_VAULT="${1#--private-vault=}"
+      if [ -z "$PRIVATE_VAULT" ]; then
+        echo "--private-vault= requer um caminho" >&2; exit 2
+      fi
+      shift ;;
+    *)
+      echo "flag desconhecida: $1" >&2; exit 2 ;;
   esac
 done
 PROJECT_SLUG=$(echo "$PROJECT_NAME" | tr '[:upper:]' '[:lower:]' | tr ' ' '-' | tr -cd '[:alnum:]-')
@@ -30,6 +59,80 @@ echo "╔═══════════════════════�
 echo "║  DEVFLOW v3.0 Setup — $PROJECT_NAME"
 echo "╚══════════════════════════════════════════╝"
 echo ""
+
+# ─── 0. Private vault symlinks (antes de mkdir -p .agent) ────────────────────
+if [ -n "$PRIVATE_VAULT" ]; then
+  mkdir -p "$PROJECT_PATH"
+  if ! python3 - "$PROJECT_PATH" "$PRIVATE_VAULT" <<'PYV'
+import os, sys
+proj = os.path.realpath(sys.argv[1])
+vault = os.path.realpath(sys.argv[2])
+if vault == proj or vault.startswith(proj + os.sep):
+    sys.stderr.write(f"Erro: --private-vault ({vault}) nao pode ser igual ou interno a PROJECT_PATH ({proj})\n")
+    sys.exit(2)
+PYV
+  then
+    exit 2
+  fi
+
+  for name in .agent plans; do
+    if [ -e "$PROJECT_PATH/$name" ] && [ ! -L "$PROJECT_PATH/$name" ]; then
+      echo "Erro: $PROJECT_PATH/$name ja existe como diretorio/arquivo real (nao-symlink). Remova ou mova manualmente antes de usar --private-vault." >&2
+      exit 1
+    fi
+  done
+
+  mkdir -p "$PRIVATE_VAULT/agent" "$PRIVATE_VAULT/plans"
+  VAULT_AGENT_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PRIVATE_VAULT/agent")"
+  VAULT_PLANS_REAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PRIVATE_VAULT/plans")"
+
+  for pair in ".agent:$VAULT_AGENT_REAL" "plans:$VAULT_PLANS_REAL"; do
+    link_name="${pair%%:*}"
+    link_target="${pair#*:}"
+    link_path="$PROJECT_PATH/$link_name"
+    if [ -L "$link_path" ]; then
+      cur_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$link_path")"
+      if [ "$cur_real" = "$link_target" ]; then
+        echo "  · symlink $link_name -> $link_target ja existe — pulado"
+      else
+        echo "Erro: symlink $link_path ja aponta para outro destino ($cur_real != $link_target)" >&2
+        exit 1
+      fi
+    else
+      ln -s "$link_target" "$link_path"
+      echo "  ✓ symlink $link_name -> $link_target"
+    fi
+  done
+
+  if command -v gh >/dev/null 2>&1 && [ -n "$(git -C "$PRIVATE_VAULT" remote 2>/dev/null || true)" ]; then
+    vault_vis="$(cd "$PRIVATE_VAULT" && gh repo view --json visibility -q .visibility 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+    if [ "$vault_vis" = "public" ]; then
+      echo "  ⚠ ALERTA: o repositorio do --private-vault ($PRIVATE_VAULT) esta marcado como PUBLIC no GitHub!" >&2
+    fi
+  fi
+fi
+
+# ─── 0b. Visibilidade do repositorio-alvo ────────────────────────────────────
+IS_PUBLIC=0
+VIS_UNKNOWN=0
+if [ "$REPO_VISIBILITY_OVERRIDE" = "public" ]; then
+  IS_PUBLIC=1
+elif [ "$REPO_VISIBILITY_OVERRIDE" = "private" ]; then
+  IS_PUBLIC=0
+elif [ -n "$PRIVATE_VAULT" ]; then
+  IS_PUBLIC=1
+elif command -v gh >/dev/null 2>&1 && [ -n "$(git -C "$PROJECT_PATH" remote 2>/dev/null || true)" ]; then
+  detected_vis="$(cd "$PROJECT_PATH" && gh repo view --json visibility -q .visibility 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+  if [ "$detected_vis" = "public" ]; then
+    IS_PUBLIC=1
+  elif [ "$detected_vis" = "private" ]; then
+    IS_PUBLIC=0
+  else
+    VIS_UNKNOWN=1
+  fi
+else
+  VIS_UNKNOWN=1
+fi
 
 # ─── 1. Create directory structure ───────────────────────────────────────────
 echo "→ Creating .agent/memory structure (v1.7 with categories)..."
@@ -318,23 +421,59 @@ done
 
 # ─── 5. .gitignore: cria se falta, completa linha a linha se parcial ────────
 GITIGNORE="$PROJECT_PATH/.gitignore"
-GITIGNORE_LINES=(".agent/sessions/" ".agent/evolution/" ".agent/state.json")
-if [ ! -f "$GITIGNORE" ]; then
-  {
-    echo "# DEVFLOW runtime"
-    for l in "${GITIGNORE_LINES[@]}"; do echo "$l"; done
-    echo "# Keep memory (rules, ADRs, etc.) in git"
-  } > "$GITIGNORE"
-  echo "  ✓ .gitignore created"
-else
-  added=0
-  for l in "${GITIGNORE_LINES[@]}"; do
-    grep -qxF "$l" "$GITIGNORE" || { echo "$l" >> "$GITIGNORE"; added=$((added+1)); }
-  done
-  if [ "$added" -gt 0 ]; then
-    echo "  ✓ .gitignore updated ($added linha(s) adicionada(s))"
+if [ "$IS_PUBLIC" = 1 ]; then
+  GITIGNORE_LINES=(".agent" "plans")
+  if [ ! -f "$GITIGNORE" ]; then
+    {
+      echo "# DEVFLOW public repo isolation"
+      for l in "${GITIGNORE_LINES[@]}"; do echo "$l"; done
+    } > "$GITIGNORE"
+    echo "  ✓ .gitignore created (public mode: .agent and plans ignored)"
   else
-    echo "  · .gitignore ja tem todas as entradas — pulado"
+    added=0
+    for l in "${GITIGNORE_LINES[@]}"; do
+      grep -qxF "$l" "$GITIGNORE" || { echo "$l" >> "$GITIGNORE"; added=$((added+1)); }
+    done
+    if [ "$added" -gt 0 ]; then
+      echo "  ✓ .gitignore updated ($added linha(s) adicionada(s) — modo publico)"
+    else
+      echo "  · .gitignore ja tem todas as entradas publicas — pulado"
+    fi
+  fi
+
+  tracked_files="$(git -C "$PROJECT_PATH" ls-files .agent plans 2>/dev/null || true)"
+  if [ -n "$tracked_files" ]; then
+    echo "  ⚠ ALERTA: ha arquivos ja rastreados (tracked) pelo Git em .agent/ ou plans/:" >&2
+    while IFS= read -r tf; do
+      [ -n "$tf" ] && printf '    %s\n' "$tf" >&2
+    done <<< "$tracked_files"
+    echo "    Execute: git rm -r --cached .agent plans" >&2
+  fi
+  if [ -z "$PRIVATE_VAULT" ]; then
+    echo "  ⚠ Memoria e plans estao configurados como local-only (sem vault privado). Use --private-vault <path> para versionar em repo privado."
+  fi
+else
+  GITIGNORE_LINES=(".agent/sessions/" ".agent/evolution/" ".agent/state.json")
+  if [ ! -f "$GITIGNORE" ]; then
+    {
+      echo "# DEVFLOW runtime"
+      for l in "${GITIGNORE_LINES[@]}"; do echo "$l"; done
+      echo "# Keep memory (rules, ADRs, etc.) in git"
+    } > "$GITIGNORE"
+    echo "  ✓ .gitignore created"
+  else
+    added=0
+    for l in "${GITIGNORE_LINES[@]}"; do
+      grep -qxF "$l" "$GITIGNORE" || { echo "$l" >> "$GITIGNORE"; added=$((added+1)); }
+    done
+    if [ "$added" -gt 0 ]; then
+      echo "  ✓ .gitignore updated ($added linha(s) adicionada(s))"
+    else
+      echo "  · .gitignore ja tem todas as entradas — pulado"
+    fi
+  fi
+  if [ "$VIS_UNKNOWN" = 1 ]; then
+    echo "  · Visibilidade do repositorio nao detectada — default privado preservado. Se for repositorio publico, use --public ou --private-vault <path>."
   fi
 fi
 

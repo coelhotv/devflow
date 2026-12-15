@@ -111,6 +111,30 @@ AP_IDX="$REPO_ROOT/.agent/memory/ANTI_PATTERNS_INDEX.md"
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
 
+rc6_write_file_0600() {
+  local dest="$1" src="$2"
+  python3 - "$dest" "$src" <<'PYW'
+import os, sys, tempfile
+dest, src = sys.argv[1], sys.argv[2]
+parent = os.path.dirname(os.path.abspath(dest)) or "."
+os.makedirs(parent, exist_ok=True)
+with open(src, "rb") as sf:
+    data = sf.read()
+fd, tmp = tempfile.mkstemp(prefix=".rc6.tmp.", dir=parent)
+try:
+    os.chmod(tmp, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, dest)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PYW
+}
+
 # ---- args -------------------------------------------------------------------
 POST=0; PR=""; FORCE_TIER=""; BREAKDOWN=0; JSON_OUT="${RC6_JSON_OUT:-}"
 for a in "$@"; do
@@ -121,8 +145,13 @@ for a in "$@"; do
     --tier2)     FORCE_TIER=2 ;;
     --breakdown) BREAKDOWN=1 ;;   # 080/PO-6: parcelas do preambulo e SAI, sem chamar motor
     --json-out=*) JSON_OUT="${a#--json-out=}" ;;
-    [0-9]*)      PR="$a" ;;
-    *) echo "usage: ai-review.sh [<PR#>] [--dry-run|--post] [--tier1|--tier2] [--breakdown] [--json-out=PATH]" >&2; exit 2 ;;
+    *)
+      if [[ "$a" =~ ^[0-9]+$ ]]; then
+        PR="$a"
+      else
+        echo "usage: ai-review.sh [<PR#>] [--dry-run|--post] [--tier1|--tier2] [--breakdown] [--json-out=PATH]" >&2
+        exit 2
+      fi ;;
   esac
 done
 
@@ -135,6 +164,7 @@ probe_engines
 # ---- resolve PR (optional; not required for --dry-run) ----------------------
 if [ -z "$PR" ] && [ "$HAVE_GH" = 1 ]; then
   PR="$(gh pr view --json number -q .number 2>/dev/null || true)"
+  [[ "$PR" =~ ^[0-9]+$ ]] || PR=""
 fi
 
 # ---- resolve the base BRANCH ------------------------------------------------
@@ -174,7 +204,7 @@ export RC6_UNREVIEWED_TYPES="$WORKDIR/unreviewed_types.txt"
 [ -n "$JSON_OUT" ] || JSON_OUT="${TMPDIR:-/tmp}/rc6-${PR:-local}.json"
 if [ ! -s "$WORKDIR/diff.txt" ]; then
   # Sem código revisável. Se há arquivo de risco fora dos globs, NÃO é "limpo": é cobertura zero.
-  python3 - "$WORKDIR/unreviewed_types.txt" "$POLYGLOT_ON" > "$JSON_OUT" <<'PYN'
+  python3 - "$WORKDIR/unreviewed_types.txt" "$POLYGLOT_ON" > "$WORKDIR/early.json" <<'PYN'
 import json, sys, os
 fs = [l.strip() for l in open(sys.argv[1]) if l.strip()]
 polyglot_on = sys.argv[2] == "1"
@@ -190,7 +220,8 @@ print(json.dumps({"summary": ("No code changes (%s) vs base." % scope_lbl)
                   + (" %d risk file(s) NOT reviewed: %s" % (len(fs), ", ".join(sorted(by))) if fs else ""),
                   "coverage": cov, "findings": []}, ensure_ascii=False))
 PYN
-  cat "$JSON_OUT"
+  rc6_write_file_0600 "$JSON_OUT" "$WORKDIR/early.json"
+  cat "$WORKDIR/early.json"
   log "verdict JSON: $JSON_OUT"
   exit 0
 fi
@@ -1421,7 +1452,8 @@ if [ "${RC6_MEASURE:-0}" = 1 ]; then
   # CLAUDE.md rules survive the filter.
   if [ "${RC6_KEEP_PREAMBLE:-0}" = 1 ]; then
     KEEP="${RC6_KEEP_PREAMBLE_PATH:-${TMPDIR:-/tmp}/rc6_preamble.txt}"
-    cp "${WORKDIR}/preamble_c0.txt" "$KEEP" 2>/dev/null || cp "$PREAMBLE" "$KEEP"
+    keep_src="$PREAMBLE"; [ -f "${WORKDIR}/preamble_c0.txt" ] && keep_src="${WORKDIR}/preamble_c0.txt"
+    rc6_write_file_0600 "$KEEP" "$keep_src"
     log "preamble dump: $KEEP"
   fi
   exit 0
@@ -2309,7 +2341,7 @@ PYR
   [ -s "$WORKDIR/reflect.log" ] && sed 's/^/  /' "$WORKDIR/reflect.log" >&2
 fi
 
-cp "$MERGED" "$JSON_OUT" 2>/dev/null && log "verdict JSON: $JSON_OUT" || log "⚠️ não consegui gravar $JSON_OUT"
+rc6_write_file_0600 "$JSON_OUT" "$MERGED" 2>/dev/null && log "verdict JSON: $JSON_OUT" || log "⚠️ não consegui gravar $JSON_OUT"
 cat "$MERGED"
 
 # ---- dry-run stops here (no PR / state mutation) ----------------------------
@@ -2327,9 +2359,110 @@ fi
 [ "$HAVE_GH" = 1 ]  || { echo "--post needs gh CLI" >&2; exit 2; }
 
 log "posting RC6 review to PR #$PR"
-python3 - "$MERGED" "$PR" "$HEAD_SHA" "$WORKDIR/diff.txt" <<'PY'
-import sys, json, subprocess, time, os, re
-merged, pr, sha, diff_path = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3], sys.argv[4]
+python3 - "$MERGED" "$PR" "$HEAD_SHA" "$WORKDIR/diff.txt" "$REPO_ROOT" "$WORKDIR/post_meta.json" <<'PY'
+import sys, json, subprocess, time, os, re, tempfile, datetime
+merged, pr, sha, diff_path, repo_root, post_meta_path = (
+    json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+)
+
+def _write_json_0600(path, obj):
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".rc6.tmp.", dir=parent)
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+def _write_text_0600(path, content):
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".rc6.md.", dir=parent)
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+def _query_visibility(root):
+    try:
+        r = subprocess.run(
+            ["gh", "api", "repos/:owner/:repo", "--jq", ".visibility"],
+            cwd=root, text=True, capture_output=True
+        )
+    except Exception:
+        return "UNKNOWN", False
+    if r.returncode != 0:
+        return "UNKNOWN", False
+    val = (r.stdout or "").strip().upper()
+    if val in ("PRIVATE", "PUBLIC"):
+        return val, True
+    return "UNKNOWN", False
+
+def _is_agent_isolated(root):
+    agent_p = os.path.join(root, ".agent")
+    if not os.path.exists(agent_p):
+        return False
+    real_repo = os.path.realpath(root)
+    real_agent = os.path.realpath(agent_p)
+    try:
+        ls = subprocess.run(["git", "-C", root, "ls-files", ".agent"], text=True, capture_output=True)
+    except Exception:
+        return False
+    if ls.returncode != 0 or (ls.stdout or "").strip() != "":
+        return False
+    inside_repo = (real_agent == real_repo) or real_agent.startswith(real_repo + os.sep)
+    if not inside_repo:
+        return True
+    try:
+        ci = subprocess.run(
+            ["git", "-C", root, "check-ignore", "-q", ".agent/reviews/probe.md"],
+            capture_output=True
+        )
+        return ci.returncode == 0
+    except Exception:
+        return False
+
+mode_env = (os.environ.get("RC6_POST_MODE") or "auto").strip().lower()
+if mode_env == "receipt":
+    post_mode, visibility, vis_source = "receipt", "UNKNOWN", "env_override"
+elif mode_env == "full":
+    visibility, _ = _query_visibility(repo_root)
+    if visibility == "PUBLIC":
+        print("⚠️ [rc6] RC6_POST_MODE=full em repositório PUBLIC — publicação completa forçada!", file=sys.stderr)
+    post_mode, vis_source = "full", "env_override"
+elif mode_env == "auto":
+    visibility, _ = _query_visibility(repo_root)
+    if visibility == "PRIVATE":
+        post_mode, vis_source = "full", "gh"
+    elif visibility == "PUBLIC":
+        post_mode, vis_source = "receipt", "gh"
+    else:
+        post_mode, vis_source = "receipt", "fail_closed"
+else:
+    print(f"⚠️ [rc6] RC6_POST_MODE inválido ({mode_env!r}) — entrando em modo receipt (fail-closed)", file=sys.stderr)
+    post_mode, visibility, vis_source = "receipt", "UNKNOWN", "fail_closed"
+
+agent_isolated = _is_agent_isolated(repo_root)
+_write_json_0600(post_meta_path, {
+    "post_mode": post_mode,
+    "visibility": visibility,
+    "source": vis_source,
+    "agent_isolated": agent_isolated,
+})
 
 # ---- snippet anchoring (adapted from open-code-review's re_location, Apache-2.0)
 # The model's `line` drifts; GitHub then rejects the comment ("line must be part of
@@ -2500,7 +2633,112 @@ head = (f"## 🤖 RC6 — Independent AI Review (`{merged['engine']}`)\n\n"
 if orphan:
     head += "\n### Un-anchorable findings\n" + "\n\n---\n\n".join(orphan)
 
-payload = {"commit_id": sha, "event": "COMMENT", "body": head, "comments": comments}
+findings_list = merged.get("findings") or []
+ic = c.get("introduced_critical", 0)
+ih = c.get("introduced_high", 0)
+im = sum(1 for f in findings_list if not f.get("refuted") and f.get("introduced", True) and f.get("severity") == "medium")
+il = sum(1 for f in findings_list if not f.get("refuted") and f.get("introduced", True) and f.get("severity") == "low")
+
+priv_dir_env = (os.environ.get("RC6_PRIVATE_REPORT_DIR") or "").strip()
+report_hint = "relatório local temporário"
+if post_mode == "receipt" or priv_dir_env:
+    if priv_dir_env:
+        report_dir = priv_dir_env
+        is_tmp_fallback = False
+        report_hint = "%s/pr-%s.md" % (os.path.basename(report_dir.rstrip(os.sep)) or "private", pr)
+    elif agent_isolated:
+        report_dir = os.path.join(repo_root, ".agent", "reviews")
+        is_tmp_fallback = False
+        report_hint = ".agent/reviews/pr-%s.md" % pr
+    else:
+        report_dir = os.path.join(os.environ.get("TMPDIR", "/tmp"), "rc6-reports")
+        is_tmp_fallback = True
+        report_hint = "relatório local temporário"
+        print(
+            f"⚠️ [rc6] .agent não está isolado em repositório público — desviando relatório privado para {report_dir}/pr-{pr}.md",
+            file=sys.stderr,
+        )
+
+    if is_tmp_fallback:
+        if os.path.islink(report_dir):
+            raise RuntimeError(f"Recusando symlink em diretório temporário de relatórios: {report_dir}")
+        os.makedirs(report_dir, mode=0o700, exist_ok=True)
+        os.chmod(report_dir, 0o700)
+    else:
+        os.makedirs(report_dir, exist_ok=True)
+
+    report_path = os.path.join(report_dir, f"pr-{pr}.md")
+    existing = ""
+    if os.path.exists(report_path) and not os.path.islink(report_path):
+        existing = open(report_path, encoding="utf-8", errors="replace").read()
+    round_k = max([int(x) for x in re.findall(r"^## Rodada (\d+)\b", existing, re.M)] or [0]) + 1
+    now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    cov_state_lbl = "partial" if cov.get("partial") else "full"
+    nr_list = cov.get("not_reviewed") or []
+    nr_str = ", ".join(f"`{x}`" for x in nr_list) if nr_list else "nenhum"
+    tca_str = (
+        f"{tca['total_critical']} arquivo(s) crítico(s) sem testes ({', '.join(tca.get('critical_files_without_tests') or [])})"
+        if isinstance(tca, dict) and tca.get("total_critical") else "nenhum"
+    )
+
+    round_lines = [
+        f"## Rodada {round_k} · {sha[:7]} · {now_iso}",
+        "",
+        f"- **Engine:** `{merged['engine']}`",
+        f"- **Coverage:** `{cov.get('chunks_reviewed', 0)}/{cov.get('chunks_planned', 0)}` (`{cov_state_lbl}`)",
+        f"- **Counts (total):** `{c['critical']}c/{c['high']}h/{c['medium']}m/{c['low']}l` · **Introduced:** `{ic}c/{ih}h/{im}m/{il}l`",
+        f"- **Not reviewed:** {nr_str}",
+        f"- **Test coverage alert:** {tca_str}",
+        "",
+    ]
+    if exec_block:
+        round_lines.append(exec_block.strip())
+        round_lines.append("")
+    round_lines.extend([
+        "### Summary",
+        merged.get("summary") or "(no summary)",
+        "",
+        "### Achados",
+        "",
+    ])
+    if not findings_list:
+        round_lines.append("_Nenhum achado nesta rodada._")
+        round_lines.append("")
+    for idx_f, f in enumerate(findings_list, 1):
+        sev = f.get("severity", "?")
+        em = sev_emoji.get(sev, "⬜")
+        scope_tag = "introduced" if f.get("introduced", True) else "pre_existing"
+        round_lines.append(f"#### R{round_k}-F{idx_f} · {em} `{sev}` · `{f.get('file', '?')}:{f.get('line', '?')}` · [`{scope_tag}`]")
+        round_lines.append(f"- **Regra:** `{f.get('rule', 'none')}`")
+        round_lines.append(f"- **Issue:** {f.get('issue', '')}")
+        round_lines.append(f"- **Causation:** {f.get('causation', '')}")
+        round_lines.append(f"- **Fix:** {f.get('fix', '')}")
+        if f.get("refuted"):
+            round_lines.append(f"- **Refutado:** {f.get('refutation', '')}")
+        round_lines.append("- **Status:** `[ ] Pendente` · commit: `—` · nota: `—`")
+        round_lines.append("")
+
+    header_block = (
+        f"# RC6 — PR #{pr}\n\n"
+        "> Estados de resolução: `[ ] Pendente` · `[x] Aplicado` · `[-] Recusado` · `[!] Pre-existing`\n\n"
+    )
+    prefix = existing.rstrip() + "\n\n" if existing.strip() else header_block
+    _write_text_0600(report_path, prefix + "\n".join(round_lines).rstrip() + "\n")
+    print(f"[rc6] modo {post_mode} ({visibility}/{vis_source}) — relatório privado gravado em {report_path} (Rodada {round_k})", file=sys.stderr)
+
+if post_mode == "receipt":
+    cov_state = "partial" if cov.get("partial") else "full"
+    receipt_body = (
+        f"## 🤖 RC6 — Independent AI Review (`{merged['engine']}`)\n\n"
+        f"**Coverage:** {cov.get('chunks_reviewed', 0)}/{cov.get('chunks_planned', 0)} chunks reviewed ({cov_state})\n"
+        f"**Introduced:** {ic} critical · {ih} high · {im} medium · {il} low\n\n"
+        f"> 🔒 Repositório público (modo `receipt`): achados detalhados e resoluções gravados em destino privado (`{report_hint}`).\n"
+    )
+    payload = {"commit_id": sha, "event": "COMMENT", "body": receipt_body, "comments": []}
+    orphan_count = 0
+else:
+    payload = {"commit_id": sha, "event": "COMMENT", "body": head, "comments": comments}
+    orphan_count = len(orphan)
 
 def is_rate_limited(err):
     e = (err or "").lower()
@@ -2542,7 +2780,7 @@ while True:
                         "--input","-"], input=json.dumps(payload), text=True,
                        capture_output=True)
     if p.returncode == 0:
-        print("posted RC6 review to PR #%s (%d inline, %d orphan)" % (pr, len(payload["comments"]), len(orphan)))
+        print("posted RC6 review to PR #%s (%d inline, %d orphan)" % (pr, len(payload["comments"]), orphan_count))
         break
     err = (p.stderr or "") + " " + (p.stdout or "")
     if is_rate_limited(err):
@@ -2553,7 +2791,7 @@ while True:
                   file=sys.stderr)
             time.sleep(wait); continue
         dump = os.path.join(os.environ.get("TMPDIR","/tmp"), "rc6_review_pr%s.json" % pr)
-        json.dump(merged, open(dump,"w"), ensure_ascii=False, indent=2)
+        _write_json_0600(dump, merged)
         print("⛔ gh api rate-limited after 3 retries — review NOT posted, findings preserved at:\n   %s\n"
               "   Publique manualmente ou re-rode --post mais tarde (NÃO re-rode o review: 034-D.1)." % dump,
               file=sys.stderr)
@@ -2575,10 +2813,10 @@ while True:
     if q.returncode == 0:
         print("posted RC6 verdict as a plain PR comment (fallback: review endpoint kept failing: %s)" % detail,
               file=sys.stderr)
-        print("posted RC6 verdict to PR #%s as comment (fallback, %d orphan)" % (pr, len(orphan)))
+        print("posted RC6 verdict to PR #%s as comment (fallback, %d orphan)" % (pr, orphan_count))
         break
     dump = os.path.join(os.environ.get("TMPDIR","/tmp"), "rc6_review_pr%s.json" % pr)
-    json.dump(merged, open(dump,"w"), ensure_ascii=False, indent=2)
+    _write_json_0600(dump, merged)
     print("gh api failed: %s\n   fallback `gh pr comment` also failed: %s\n"
           "   Veredito preservado em %s — publique manualmente (NÃO re-rode o review: 034-D.1)."
           % (detail, gh_error_detail(q), dump), file=sys.stderr)
@@ -2588,9 +2826,14 @@ PY
 # persist ai_review_complete -> events.jsonl + journal entry (both append-only;
 # ADR-069 §20/EM2: RC6 must NEVER write state.json — read-modify-write races
 # with the live coder session; the gate reads the PR, not project state)
-python3 - "$MERGED" "$PR" "$REPO_ROOT" <<'PY'
+python3 - "$MERGED" "$PR" "$REPO_ROOT" "$WORKDIR/post_meta.json" <<'PY'
 import sys, json, os, re, datetime
-merged, pr, root = json.load(open(sys.argv[1])), int(sys.argv[2]), sys.argv[3]
+merged, pr, root, post_meta_path = json.load(open(sys.argv[1])), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+post_meta = {}
+try:
+    post_meta = json.load(open(post_meta_path, encoding="utf-8"))
+except Exception:
+    post_meta = {}
 c = merged["counts"]
 status = "issues_found" if (c["introduced_critical"] or c["introduced_high"]) else "clean"
 now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -2644,10 +2887,15 @@ def _persist():
         pass
     jp = os.path.join(root, ".agent/memory/journal", f"{week}.jsonl")
     os.makedirs(os.path.dirname(jp), exist_ok=True)
+    journal_summary = (
+        "(redacted — public repo without isolated .agent)"
+        if (post_meta.get("post_mode") == "receipt" and not post_meta.get("agent_isolated", False))
+        else (merged["summary"][:500])
+    )
     entry = {"session":"rc6","date":datetime.date.today().isoformat(),"type":"ai_review",
              "ceremony":"RC6","pr":pr,"engine":merged["engine"],"status":status,
              "week": week, "sprint": sprint,
-             "summary": (merged["summary"][:500]),
+             "summary": journal_summary,
              "counts": c,
              "findings_total": len(findings),
              "rules_cited": rules_cited}

@@ -200,15 +200,66 @@ verify_schema() {
   local key="${SUPABASE_SERVICE_ROLE_KEY:-${VITE_SUPABASE_ANON_KEY:-}}"
   if [ -z "$url" ] || [ -z "$key" ]; then
     if [ -f "$env_file" ]; then
-      # subshell: as credenciais não vazam para o ambiente do gate nem para o log
-      url="${url:-$(set -a; . "$env_file" >/dev/null 2>&1; printf '%s' "${SUPABASE_URL:-${VITE_SUPABASE_URL:-}}")}"
-      key="${key:-$(set -a; . "$env_file" >/dev/null 2>&1; printf '%s' "${SUPABASE_SERVICE_ROLE_KEY:-${VITE_SUPABASE_ANON_KEY:-}}")}"
+      local env_dump parsed_url parsed_key
+      env_dump="$(python3 - "$env_file" <<'PYE'
+import re, sys
+
+vals = {}
+with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[6:].lstrip()
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", line)
+        if not m:
+            continue
+        k, v = m.group(1), m.group(2).strip()
+        if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+            v = v[1:-1]
+        else:
+            v = re.sub(r"\s+#.*$", "", v).strip()
+        vals[k] = v.replace("\r", "").replace("\n", "")
+
+u = vals.get("SUPABASE_URL") or vals.get("VITE_SUPABASE_URL") or ""
+k = vals.get("SUPABASE_SERVICE_ROLE_KEY") or vals.get("SUPABASE_ANON_KEY") or vals.get("VITE_SUPABASE_ANON_KEY") or ""
+print(u)
+print(k)
+PYE
+)"
+      parsed_url="$(printf '%s\n' "$env_dump" | sed -n '1p')"
+      parsed_key="$(printf '%s\n' "$env_dump" | sed -n '2p')"
+      url="${url:-$parsed_url}"
+      key="${key:-$parsed_key}"
     fi
   fi
   if [ -z "$url" ] || [ -z "$key" ]; then
     awk -F'\t' '{print $1"\tUNAVAILABLE\tsem credencial Supabase (SUPABASE_URL/KEY ausentes e .env.local não legível)"}' "$batch"
     return 0
   fi
+
+  local hdr_cfg="$WORK/curl.cfg"
+  RC6_CURL_KEY="$key" python3 - "$hdr_cfg" <<'PYK'
+import os, sys
+
+cfg_path = sys.argv[1]
+key = os.environ.get("RC6_CURL_KEY", "").replace("\r", "").replace("\n", "")
+esc = key.replace("\\", "\\\\").replace('"', '\\"')
+flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(cfg_path, flags, 0o600)
+try:
+    os.chmod(cfg_path, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f'header = "apikey: {esc}"\n')
+        fh.write(f'header = "Authorization: Bearer {esc}"\n')
+except Exception:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    raise
+PYK
 
   while IFS=$'\t' read -r idx _file; do
     # O par tabela.coluna sai do texto do finding. Ambíguo (nenhum par, ou pares
@@ -238,24 +289,24 @@ PYX
       continue
     fi
     local tbl="${pair%%.*}" col="${pair##*.}" code body
-    body="$(curl -s -m 20 -w '\n%{http_code}' \
-      "$url/rest/v1/$tbl?select=$col&limit=1" \
-      -H "apikey: $key" -H "Authorization: Bearer $key" 2>/dev/null)"
+    body="$(curl -s -m 20 --max-redirs 0 -K "$hdr_cfg" -w '\n%{http_code}' \
+      "$url/rest/v1/$tbl?select=$col&limit=0" 2>/dev/null)"
     code="$(printf '%s' "$body" | tail -1)"
     body="$(printf '%s' "$body" | sed '$d' | head -c 200)"
     case "$code" in
-      200) printf '%s\tREFUTED\tGET /rest/v1/%s?select=%s -> HTTP 200; o objeto EXISTE. Resposta: %s\n' "$idx" "$tbl" "$col" "$body" ;;
-      400|404)
+      200) printf '%s\tREFUTED\tGET /rest/v1/%s?select=%s&limit=0 -> HTTP 200; o objeto EXISTE\n' "$idx" "$tbl" "$col" ;;
+      400|401|403|404)
         case "$body" in
           *42703*)   printf '%s\tINCONCLUSIVE\t42703 confirma o finding: %s.%s não existe\n' "$idx" "$tbl" "$col" ;;
           *42501*)   printf '%s\tUNAVAILABLE\t42501 (grant): a credencial não enxerga %s; indecidível\n' "$idx" "$tbl" ;;
           *PGRST205*|*PGRST200*) printf '%s\tINCONCLUSIVE\t%s: objeto/relacionamento não resolvido\n' "$idx" "$code" ;;
-          *)         printf '%s\tINCONCLUSIVE\tHTTP %s inesperado: %s\n' "$idx" "$code" "$body" ;;
+          *)         printf '%s\tINCONCLUSIVE\tHTTP %s inesperado (corpo omitido)\n' "$idx" "$code" ;;
         esac ;;
       000) printf '%s\tUNAVAILABLE\tsem resposta do PostgREST (rede/timeout do curl)\n' "$idx" ;;
-      *)   printf '%s\tINCONCLUSIVE\tHTTP %s não interpretável: %s\n' "$idx" "$code" "$body" ;;
+      *)   printf '%s\tINCONCLUSIVE\tHTTP %s não interpretável (corpo omitido)\n' "$idx" "$code" ;;
     esac
   done < "$batch"
+  rm -f "$hdr_cfg"
 }
 
 # ---- T010 — teto de custo: 1 execução por verificador por run ----------------

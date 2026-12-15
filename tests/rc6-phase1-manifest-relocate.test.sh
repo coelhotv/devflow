@@ -53,6 +53,10 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
   echo "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
   exit 0
 fi
+if [ "${1:-}" = "api" ] && [ "${2:-}" = "repos/:owner/:repo" ]; then
+  echo "private"
+  exit 0
+fi
 if [ "${1:-}" = "api" ]; then
   cat > "${FAKE_LOG_DIR:-/tmp}/gh_payload.json"
   echo '{"id":1}'

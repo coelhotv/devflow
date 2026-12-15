@@ -277,6 +277,8 @@ Every great developer tool has a magical moment: the instant a developer goes fr
 
 **Project-specific security rules — use them, don't reinvent:** If the project documents its own security conventions (in CLAUDE.md/AGENTS.md, a security rule catalog, migration templates, or a DB-change preflight), **load and enforce those as the authority**. RC-SEC supplies the generic adversarial lens; the project's own catalog supplies the specifics. Do not invent rules the project hasn't adopted.
 
+**Public repositories & private vaults:** em repositórios `PUBLIC` (standalone ou *split-repo* com `setup.sh --private-vault`), verificar isolamento de `.agent` e `plans` no `.gitignore` (sem barra final), manter specs/provas `PO-SEC-N` com comandos PoC fora do repositório/PR público e consultar `references/public-repo-security-ops.md` (modo `receipt` + `.agent/reviews/pr-<N>.md`, *GitHub Security Advisory* / *Temporary Private Fork* e redação defensiva).
+
 **Output:** For each finding: surface touched · the specific risk · severity (Critical/High/Medium) · the concrete control to add. Critical/High security findings default to **ASK** (operator judgment) — never silently auto-resolve a security decision.
 
 **Emit Proof Obligations (Tier 1+).** A security finding that "affirmado, não demonstrado" is the

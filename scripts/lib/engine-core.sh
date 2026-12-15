@@ -443,7 +443,12 @@ RC6_STATUS_PATH=""
 rc6_status_init() {
   RC6_STATUS_PATH="${RC6_STATUS_FILE:-${TMPDIR:-/tmp}/rc6-status-$$.jsonl}"
   RC6_STATUS_PATH="${RC6_STATUS_PATH%/}"
-  : > "$RC6_STATUS_PATH" 2>/dev/null || { log "status: indisponivel ($RC6_STATUS_PATH)"; RC6_STATUS_PATH=""; return 0; }
+  if [ -L "$RC6_STATUS_PATH" ]; then
+    log "status: symlink recusado ($RC6_STATUS_PATH)"
+    RC6_STATUS_PATH=""
+    return 0
+  fi
+  ( umask 077; : > "$RC6_STATUS_PATH" && chmod 600 "$RC6_STATUS_PATH" ) 2>/dev/null || { log "status: indisponivel ($RC6_STATUS_PATH)"; RC6_STATUS_PATH=""; return 0; }
   log "status: $RC6_STATUS_PATH"
   return 0
 }
@@ -453,6 +458,7 @@ rc6_status_init() {
 # Canal LATERAL: nunca stdout (o stdout do consumidor e o contrato JSON).
 rc6_status() {
   [ -n "$RC6_STATUS_PATH" ] || return 0
+  [ ! -L "$RC6_STATUS_PATH" ] || return 0
   local extra="${2:-}"; [ -n "$extra" ] && extra=",$extra"
   printf '{"t":"%s","pass":"%s","chunk":"%s","state":"%s"%s}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${RC6_STATUS_PASS:--}" "${RC6_STATUS_CHUNK:--}" "$1" "$extra" \

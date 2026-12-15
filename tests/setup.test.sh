@@ -143,6 +143,149 @@ run_setup "$PROJ" >/dev/null 2>&1
 [ ! -e "$PROJ/.git/hooks/pre-commit" ] || [ -f "$PROJ/.git/hooks/pre-commit.sample" ] && ok "sem flag: nenhum hook novo instalado" || bad "hook apareceu sem a flag"
 rm -rf "$T"
 
+echo "== PO-4 (spec 004): --public sem vault (.gitignore sem / + aviso local-only)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' RETURN
+PROJ="$T/proj-pub"; mkdir -p "$PROJ"
+git -C "$PROJ" init -q
+rc=0
+out="$(run_setup "$PROJ" --public 2>&1)" || rc=$?
+if [ "$rc" = 0 ]; then ok "--public exit 0"; else bad "--public exit $rc (esperado 0)"; fi
+if grep -qxF '.agent' "$PROJ/.gitignore" && grep -qxF 'plans' "$PROJ/.gitignore" \
+  && ! grep -qxF '.agent/' "$PROJ/.gitignore" && ! grep -qxF 'plans/' "$PROJ/.gitignore"; then
+  ok ".gitignore contem .agent e plans sem barra final"
+else
+  bad ".gitignore publico incorreto: $(cat "$PROJ/.gitignore" 2>/dev/null || true)"
+fi
+if git -C "$PROJ" check-ignore -q .agent \
+  && git -C "$PROJ" check-ignore -q .agent/memory/RULES_INDEX.md \
+  && git -C "$PROJ" check-ignore -q plans; then
+  ok "git check-ignore cobre .agent, memory e plans"
+else
+  bad "git check-ignore falhou em repo publico"
+fi
+if printf '%s' "$out" | grep -qiE 'local-only|vault privado'; then
+  ok "aviso de memoria local-only emitido sem --private-vault"
+else
+  bad "aviso local-only ausente"
+fi
+rm -rf "$T"
+
+echo "== PO-4 (spec 004): arquivo ja tracked em .agent/ gera alerta explicito"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' RETURN
+PROJ="$T/proj-tracked"; mkdir -p "$PROJ/.agent/memory"
+git -C "$PROJ" init -q
+printf '# tracked\n' > "$PROJ/.agent/memory/RULES_INDEX.md"
+git -C "$PROJ" add -f .agent/memory/RULES_INDEX.md
+git -C "$PROJ" -c user.email=t@t -c user.name=t commit -q -m "tracked memory"
+out="$(run_setup "$PROJ" --public 2>&1)" || true
+if printf '%s' "$out" | grep -qiE 'rastread|tracked|git rm --cached'; then
+  ok "alerta de arquivos tracked emitido"
+else
+  bad "alerta de arquivos tracked ausente"
+fi
+rm -rf "$T"
+
+echo "== PO-4 (spec 004): --private-vault idempotente + git check-ignore em symlinks"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' RETURN
+PROJ="$T/proj-vault"; VAULT="$T/vault"; mkdir -p "$PROJ" "$VAULT"
+git -C "$PROJ" init -q
+rc=0
+run_setup "$PROJ" --private-vault "$VAULT" >/dev/null 2>&1 || rc=$?
+if [ "$rc" = 0 ] && [ -L "$PROJ/.agent" ] && [ -L "$PROJ/plans" ] \
+  && [ -f "$VAULT/agent/state.json" ] \
+  && [ "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PROJ/.agent")" = "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$VAULT/agent")" ] \
+  && [ "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PROJ/plans")" = "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$VAULT/plans")" ]; then
+  ok "--private-vault criou symlinks .agent e plans apontando para o vault"
+else
+  bad "--private-vault falhou na criacao dos symlinks (rc=$rc)"
+fi
+if git -C "$PROJ" check-ignore -q .agent && git -C "$PROJ" check-ignore -q plans; then
+  ok "git check-ignore reconhece symlinks .agent e plans (sem barra final)"
+else
+  bad "git check-ignore falhou nos symlinks .agent/plans"
+fi
+printf '\n- R-777 preservada no vault\n' >> "$VAULT/agent/memory/RULES_INDEX.md"
+rc2=0
+run_setup "$PROJ" --private-vault="$VAULT" >/dev/null 2>&1 || rc2=$?
+if [ "$rc2" = 0 ] && grep -q 'R-777 preservada no vault' "$VAULT/agent/memory/RULES_INDEX.md" \
+  && [ -L "$PROJ/.agent" ] && [ -L "$PROJ/plans" ]; then
+  ok "rerun com --private-vault= preservou memoria do vault"
+else
+  bad "rerun com --private-vault= quebrou idempotencia (rc=$rc2)"
+fi
+rm -rf "$T"
+
+echo "== PO-4 (spec 004): --private-vault sobre diretorio real recusa sem apagar"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' RETURN
+PROJ="$T/proj-real"; VAULT="$T/vault"; mkdir -p "$PROJ/.agent" "$VAULT"
+git -C "$PROJ" init -q
+printf 'DO-NOT-DELETE\n' > "$PROJ/.agent/sentinel.txt"
+rc=0
+run_setup "$PROJ" --private-vault "$VAULT" >/dev/null 2>&1 || rc=$?
+if [ "$rc" != 0 ] && [ ! -L "$PROJ/.agent" ] && [ "$(cat "$PROJ/.agent/sentinel.txt")" = "DO-NOT-DELETE" ]; then
+  ok "--private-vault recusou diretorio real preservando sentinel.txt"
+else
+  bad "--private-vault nao recusou ou alterou diretorio real (rc=$rc)"
+fi
+rm -rf "$T"
+
+echo "== PO-SEC-3 (spec 004): --private-vault interno ou igual a PROJECT_PATH recusa"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' RETURN
+PROJ="$T/proj-inv"; mkdir -p "$PROJ/internal-vault"
+git -C "$PROJ" init -q
+rc_in=0
+run_setup "$PROJ" --private-vault "$PROJ/internal-vault" >/dev/null 2>&1 || rc_in=$?
+rc_eq=0
+run_setup "$PROJ" --private-vault "$PROJ" >/dev/null 2>&1 || rc_eq=$?
+if [ "$rc_in" != 0 ] && [ "$rc_eq" != 0 ] && [ ! -L "$PROJ/.agent" ]; then
+  ok "--private-vault recusou vault interno e vault igual a PROJECT_PATH"
+else
+  bad "--private-vault aceitou vault inseguro (rc_in=$rc_in, rc_eq=$rc_eq)"
+fi
+rm -rf "$T"
+
+echo "== PO-4 (spec 004): repo sem remoto/gh preserva default privado + dica"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' RETURN
+PROJ="$T/proj-noremote"; mkdir -p "$PROJ"
+git -C "$PROJ" init -q
+out="$(run_setup "$PROJ" 2>&1)" || true
+if ! git -C "$PROJ" check-ignore -q .agent/memory/RULES_INDEX.md \
+  && printf '%s' "$out" | grep -q -- '--public' \
+  && printf '%s' "$out" | grep -q -- '--private-vault'; then
+  ok "sem remoto/gh preservou default privado e exibiu dica --public/--private-vault"
+else
+  bad "sem remoto/gh nao preservou default privado ou nao exibiu dica"
+fi
+rm -rf "$T"
+
+echo "== FR-009 (spec 004): autodetecao PUBLIC via gh + override --private"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' RETURN
+BIN="$T/bin"; mkdir -p "$BIN"
+cat > "$BIN/gh" <<'SH'
+#!/usr/bin/env bash
+echo "PUBLIC"
+SH
+chmod +x "$BIN/gh"
+PROJ_A="$T/proj-gh-auto"; mkdir -p "$PROJ_A"
+git -C "$PROJ_A" init -q
+git -C "$PROJ_A" remote add origin https://github.com/example/pub.git
+PATH="$BIN:$PATH" run_setup "$PROJ_A" >/dev/null 2>&1 || true
+if git -C "$PROJ_A" check-ignore -q .agent && git -C "$PROJ_A" check-ignore -q plans; then
+  ok "autodetecao gh PUBLIC ativou .gitignore publico"
+else
+  bad "autodetecao gh PUBLIC nao ativou modo publico"
+fi
+PROJ_B="$T/proj-gh-priv"; mkdir -p "$PROJ_B"
+git -C "$PROJ_B" init -q
+git -C "$PROJ_B" remote add origin https://github.com/example/pub.git
+PATH="$BIN:$PATH" run_setup "$PROJ_B" --private >/dev/null 2>&1 || true
+if ! git -C "$PROJ_B" check-ignore -q .agent/memory/RULES_INDEX.md; then
+  ok "override --private manteve default privado mesmo com gh PUBLIC"
+else
+  bad "override --private ignorou memory/"
+fi
+rm -rf "$T"
+
 echo
 echo "$pass passaram, $fail falharam"
 [ "$fail" = 0 ]
