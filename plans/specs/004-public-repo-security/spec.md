@@ -2,7 +2,7 @@
 
 **Feature Directory:** `plans/specs/004-public-repo-security/`
 **Created:** 2026-12-15
-**Status:** planned — aguardando modo Coding (`/devflow-code`)
+**Status:** delivered (2026-12-15) · commit `60500fa` em `main`
 **Tier:** 2
 **Input:** incidente registrado em `plans/rc6-public-pr-security-exposure-2026-12.md` (PR `dosiq-app/dosiq#1005`, 2026-12-15) + auditoria completa do `/devflow` conduzida na mesma sessão. Premissa confirmada pelo operador: `dosiq-app/dosiq` permanece opensource (`PUBLIC`) acoplado ao repositório privado `dosiq-moat`; a solução também deve escalar para futuros projetos públicos usando `/devflow`.
 
@@ -128,8 +128,9 @@ proof:    scripts/skill-comply.sh (--measure e --classify, equivalentes às linh
 expect:   skill-comply --measure/--classify passam em C4 e tests/skill-comply.test.sh passa 100% em worktree limpo pós-commit; runbook contém os 3 cenários, limitações do Temporary Private Fork, setup de Private Vulnerability Reporting, formato de resolução em .agent/reviews/pr-<N>.md e regras de redação defensiva
 guard:    contagem de bytes de RC6_INSTRUCTION em scripts/ai-review.sh permanece inalterada (delta = 0 bytes); demais suítes de tests/ verdes
 boundary: proibido adicionar instruções de higiene ao prompt RC6_INSTRUCTION; proibido depender de scripts/verify-split.sh (aposentado em 2026-09-05)
-evidence_c4_partial: scripts/skill-comply.sh --measure/--classify (supportive=1.0, neutral=0.333, exit 0), RC6_INSTRUCTION=7357 B (delta 0), runbook e skills verificados, 17/17 suítes autônomas verdes; pendente apenas bash tests/skill-comply.test.sh em worktree limpo pós-commit (T012)
-status:   [ ] open
+evidence_class: execution
+evidence: tests/skill-comply.test.sh (10 passaram, 0 falharam em worktree limpo pós-commit 60500fa) + RC6_INSTRUCTION=7357 B (delta 0) + references/public-repo-security-ops.md e skills/devflow-{code,ceremony}/SKILL.md verificados + 18/18 suítes em tests/ verdes
+status:   [x] done
 ```
 
 ---
@@ -374,10 +375,15 @@ status:   [x] done
 
 ## Próximo passo exato (handoff — sem `state.json` neste repo)
 
-**Escrito em:** 2026-12-15 (pós-Planning `/devflow-plan`).
+**Escrito em:** 2026-12-15 (pós-C5 `/devflow-code`).
 
 **Nota de estado:** este repositório (`/Users/coelhotv/SKILLS/devflow`) não possui `.agent/state.json`, `.agent/sessions/events.jsonl` nem `.agent/memory/journal/` (mesma condição da spec `003`). Nenhum arquivo de estado artificial foi criado.
 
-**Artefatos de Planning criados:** `plan.md`, `tasks.md` (`T001`..`T012`), `contracts/public-post-receipt.md`, `checklists/requirements.md`; índice `plans/specs/README.md` sincronizado para `planned`.
+**Entrega concluída (`main`, commit `60500fa`):**
+- **8/8 POs fechadas (`[x] done`, `evidence_class: execution`):** `PO-1..PO-5`, `PO-SEC-1..PO-SEC-3`.
+- **18/18 suítes de teste verdes:** 17 suítes autônomas + `tests/ai-review-baseline.sh` / `tests/ai-review-paths.sh` + `tests/skill-comply.test.sh` (`10/10` pós-commit) + `shellcheck`/`bash -n` limpos + `RC6_INSTRUCTION = 7357` bytes (`delta = 0`, `SC-003`).
 
-**Next step:** aguardar invocação de `/devflow-code` pelo operador para iniciar a execução do Slice 1 (`T001`..`T012`).
+**Follow-ups externos (fora de `~/SKILLS/devflow`):**
+1. Atualizar `/Users/coelhotv/git/dosiq/docs/standards/AI_REVIEW.md` com redação defensiva.
+2. Habilitar *Private Vulnerability Reporting* em `dosiq-app/dosiq` (GitHub Settings) e validar `SC-004` em campo no próximo PR real.
+3. Rodar `bash scripts/install-skills.sh` se desejar propagar as skills atualizadas para `~/.claude/skills` / `~/.gemini/config/skills`.

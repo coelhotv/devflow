@@ -70,7 +70,7 @@
   * **Mirror**: `plans/specs/003-rc6-engine-resilience/spec.md:46-135`
   * **Validate**: `shellcheck scripts/ai-review.sh scripts/reflect-gate.sh scripts/setup.sh scripts/lib/engine-core.sh && bash tests/rc6-public-post.test.sh && bash tests/reflect-schema-privacy.test.sh && bash tests/setup.test.sh && bash tests/rc6-post-fallback.test.sh`
 
-- [ ] T012 [C5] [PO-5] Pós-commit em worktree limpo: rodar `bash tests/skill-comply.test.sh` completo, atualizar `plans/specs/README.md` (`delivered`) e registrar handoff final em `spec.md` (journal/`state.json` N/A neste repo)
+- [x] T012 [C5] [PO-5] Pós-commit em worktree limpo: rodar `bash tests/skill-comply.test.sh` completo, atualizar `plans/specs/README.md` (`delivered`) e registrar handoff final em `spec.md` (journal/`state.json` N/A neste repo)
   * **Target**: `plans/specs/README.md` (`[MODIFY]`)
   * **Target**: `plans/specs/004-public-repo-security/spec.md` (`[MODIFY]`)
   * **Mirror**: `plans/specs/003-rc6-engine-resilience/spec.md:273-289`
