@@ -1,16 +1,17 @@
 # Handoff Técnico — Evolução do `RC6` (`ai-review.sh`) no `DEVFLOW` × `DosIQ`
 
 > **Propósito:** Dar contexto completo e verificado para uma sessão *fresh* que vai avaliar e comparar o `RC6` atual com outras abordagens/ferramentas de code review, sem precisar re-investigar o histórico em 3 repositórios.
-> **Data do handoff:** `2026-12-10`
-> **Escopo das evoluções documentadas:** `DEVFLOW` `v3.4.1 → v3.8.0` + memória `dosiq-moat` (`612/612` Review Cards) + padrão `dosiq` (`AI_REVIEW.md v1.5.0`).
+> **Data do handoff:** `2026-12-15`
+> **Escopo das evoluções documentadas:** `DEVFLOW` `v3.4.1 → v3.8.0` + `Spec 004` (Public-Repo Security) + memória `dosiq-moat` (`612/612` Review Cards) + padrão `dosiq` (`AI_REVIEW.md v1.7.0`).
 
 ---
 
 ## 1. TL;DR
 
-Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai-review.sh`) evoluiu de um script simples de diff em duas frentes:
+Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai-review.sh`) evoluiu de um script simples de diff em três frentes:
 1. **Engenharia de contexto e resiliência (`v3.4.1`–`v3.4.2`):** resolveu o truncamento silencioso do `agy` (`~79,6K` tokens no Turn 1), trocou chunking alfabético por grafo de imports (`B1`), adicionou slicing de callees externos (`B2`), numeração `RIGHT` (`B3`), contratos `CON/ADR` (`B4`), seleção por chunk (`A1/A5`), effort adaptativo (`C2`), gate de reflexão determinístico (`C4`) e `612/612` *Review Cards* destilados localmente (`gemma4:12b-mlx`, `$0`).
 2. **Alinhamento à decisão de produto (`v3.5.0`):** como o operador do DosIQ é executivo de produto (não revisor linha a linha em tempo integral), o RC6 passou a entregar **Resumo Executivo (Produto & Risco)** no topo do PR, **Extensão #9 (Test Quality Audit)** comparando código + testes juntos, **alerta mecânico (`0` LLM)** de arquivos críticos sem teste, injeção opcional de `spec.md` no Pass B e **Regra de Desempate por prova verificável** no `devflow-code`.
+3. **Hardening para repositórios públicos (`Spec 004`, `2026-12-15`):** `ai-review.sh --post` consciente de visibilidade (*fail-closed* em modo `receipt` opção `2A`, compatível com `ai-review-gate.yml` sem alterar `dosiq`), relatório completo *append-only* em `.agent/reviews/pr-<N>.md` (validado em campo no `dosiq#1008`), `reflect-gate.sh` schema-only (`limit=0`, parser estático `.env.local`, `curl -K` `0600`, `--max-redirs 0`, zero corpo HTTP cru), `setup.sh` público/`--private-vault`, validação estrita de `PR` (`^[0-9]+$`) + `/tmp` `0600` anti-symlink (`0 B` adicionados a `RC6_INSTRUCTION` = `7357 B`), runbook operacional e matriz de triagem `pre_existing` (Segurança vs Funcional + regra anti-buraco-negro).
 
 **Resultado empírico preliminar em produção (`39` PRs mergeados com RC6 `#950`–`#997`):**
 - Densidade de findings subiu de **`0,87 → 4,78` findings / 1k LOC (`5,5×`)** (`1,42 → 4,50` findings/PR).
@@ -31,18 +32,20 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 
 ### Mapa de Arquivos Chave
 - **Motor RC6 & Second Opinion (`devflow`):**
-  - `scripts/ai-review.sh` — orquestrador principal (`RC6`).
-  - `scripts/lib/engine-core.sh` (`@core 1.3.0`) — invocação headless, retry/backoff/breaker, detecção de truncamento e egress guard PII.
+  - `scripts/ai-review.sh` — orquestrador principal (`RC6`: `--post` *fail-closed* modo `receipt`/`2A`, relatório `.md` append-only, guarda `realpath`/`git ls-files`, `PR` `^[0-9]+$`, `0600` anti-symlink).
+  - `scripts/lib/engine-core.sh` (`@core 1.3.0`) — invocação headless, retry/backoff/breaker, detecção de truncamento, egress guard PII e `rc6_status_init()` anti-symlink (`umask 077`).
   - `scripts/rc6_graph_context.py` — `B1` (`chunk` por grafo), `B2` (`callees`), `B3` (`annotate-diff`), `B4` (`contracts`).
   - `scripts/rank_chunks.py` — `C2` (`HOT`/`NORMAL`/`COLD`) e cap `RC6_MAX_CHUNKS=8`.
-  - `scripts/reflect-gate.sh` — `C4` pós-processador determinístico (`compile` via `tsc`, `schema` via PostgREST, `comment_only`, `out_of_diff_scope` / `Ground A`, `rule_id_warning`, `corroborated_by_tool` `tsc`/`eslint`).
+  - `scripts/reflect-gate.sh` — `C4` pós-processador determinístico (`compile` via `tsc`, `schema` via PostgREST `limit=0` sem leitura de linhas/corpo HTTP + parser estático `.env.local` + `curl -K` `0600` + `--max-redirs 0`, `comment_only`, `out_of_diff_scope` / `Ground A`, `rule_id_warning`, `corroborated_by_tool` `tsc`/`eslint`).
+  - `scripts/setup.sh` — instalador idempotente com detecção `PUBLIC`/`--public`/`--private`/`--private-vault <path>`, `.gitignore` sem barra final (`.agent`, `plans`) e alerta `git ls-files`.
   - `scripts/second-opinion.sh` — `C6` segunda opinião fria sobre `spec`/`plan`/`analysis` (`--tier2`, grounding limitado).
   - `references/lang-cards/*.md` — 6 *Language Rule Cards* condicionais (`sql`, `shell`, `python`, `swift`, `kotlin`, `github-workflows`; `0 B` de overhead em PRs JS/TS).
-  - `skills/devflow-code/SKILL.md` — protocolo `C1` (inclui `REVIEW CARDS QUICK-REF`), `RC5`, `RC6` e *Regra de Desempate*.
+  - `references/public-repo-security-ops.md` — runbook dos 3 cenários, limitações *Temporary Private Fork*, *Private Vulnerability Reporting*, protocolo `.agent/reviews/`, redação defensiva e triagem `pre_existing`.
+  - `skills/devflow-code/SKILL.md` e `skills/devflow-ceremony/SKILL.md` — protocolo `C1` (`REVIEW CARDS QUICK-REF`), `RC5`, `RC6` (modo `receipt` + triagem `pre_existing` Segurança vs Funcional), *Regra de Desempate* e alinhamento `RC-SEC`.
 - **Seletor & Compilação (`dosiq`):**
   - `scripts/select-rules.mjs` — seletor zero-deps (`--paths`, `--related-paths`, `--diff-file`, `--format card|full`, `--limit`, `--no-graph`).
   - `scripts/compile-review-cards.mjs` — validador e gerador de overlay de *Review Cards*.
-  - `docs/standards/AI_REVIEW.md` (`v1.5.0`) — manual operacional e receitas para agentes coders.
+  - `docs/standards/AI_REVIEW.md` (`v1.7.0`) — manual operacional, receitas, modo `receipt`, `limit=0` e triagem `pre_existing`.
 - **Memória versionada (`dosiq-moat`, consumida via `.agent/memory` no `dosiq`):**
   - `agent/memory/review_cards.json` — `612/612` cards validados (`100%` das regras ativas).
   - `agent/memory/compiled_rules_index.json` — `612` regras compiladas (todas com `review_card` preenchido).
@@ -55,6 +58,7 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 - `RC6_ADAPTIVE_EFFORT=auto` (`C2`) · `RC6_REFLECT=annotate` (`C4`) · `RC6_LANG=pt-BR` · `RC6_RULE_GRAPH=0` (opt-in) · `RC6_SPEC_FILE=auto` (Pass B only, cap `3000B`).
 - `RC6_PR_MANIFEST=1` (`<=60` linhas / `3500B`) · `RC6_OLD_CONTEXT=1` (`<=4000B` chunk / `<=6000B` `CTXB`) · `RC6_POLYGLOT=1` (`.sql`, `.sh`, `.py`, `.swift`, `.kt`, `.kts`, `.github/workflows/*.{yml,yaml}` + `references/lang-cards/*.md`).
 - `RC6_PASSB_RICH_CTX=1` (`<=15` chunk Review Cards / `<=6500B` + contratos `B4` no `CTXB`) · `RC6_CLAUDE_MODEL=sonnet` default · `executive_summary` obrigatório em `SCHEMA`/`SCHEMA_B` (`product_decisions` e `behavior_deltas` obrigatórios em `SCHEMA_B`).
+- `RC6_POST_MODE=auto` (*fail-closed* `receipt` em `PUBLIC`/desconhecido; `full` em `PRIVATE`) · `RC6_PRIVATE_REPORT_DIR` (auto: `.agent/reviews/` quando isolado via `realpath` + `git ls-files`, ou `$TMPDIR/rc6-reports/` `0700`/`0600`).
 
 ---
 
@@ -67,7 +71,8 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 | **Review Cards (`499 → 612/612`)** | `dosiq-moat` `414582f` (`499`), `483f621` (`612`) | Destilação offline em Mac mini com Ollama `gemma4:12b-mlx` (`card_only`): `1.152.339 B → 202.935 B` (`-82,4%`, média `~331 B`/card, `0` regressão no `C7`). |
 | **Virada de Produto `v3.5.0`** | `devflow` `39c8520` + `dosiq` `eff35d7c` | `executive_summary` opcional no schema + bloco **Resumo Executivo (Produto & Risco)** no PR (Pass B > Pass A); **Ext #9 (`Test Quality Audit`)**; alerta mecânico `test_coverage_alert` (`0` LLM); `RC6_SPEC_FILE` no Pass B (`<=3000B`); *Regra de Desempate* no `devflow-code`; receitas `C1`/`RC5` com `--format card` no `AI_REVIEW.md v1.5.0`. |
 | **Pós-ciclo (`v3.6.0`)** | `devflow` `fdda0c5` | Higiene de código, C5 linter-first, deflação de `automated_by` e piloto pre-smoke (fora do escopo direto do RC6). |
-| **Onda OCR × RC6 (`v3.6.1`–`v3.8.0`)** | *working tree / `§9`* | Fase 1 (`PR FILE MANIFEST`, `RelocateAcrossFiles`, `Ground A`), Fase 2 (`old-context`), Fase 3 (`RC6_POLYGLOT=1` + 6 `lang-cards`), Fase 4A/4B (síntese `B1 + Schema Product Decisions` em `sonnet` após spike de 32 runs). Ver **`§9`**. |
+| **Onda OCR × RC6 (`v3.6.1`–`v3.8.0`)** | `devflow` `ecdcfee`, `33a6d1d` | Fase 1 (`PR FILE MANIFEST`, `RelocateAcrossFiles`, `Ground A`), Fase 2 (`old-context`), Fase 3 (`RC6_POLYGLOT=1` + 6 `lang-cards`), Fase 4A/4B (síntese `B1 + Schema Product Decisions` em `sonnet` após spike de 32 runs). Ver **`§9`**. |
+| **Public-Repo Security (`Spec 004`, `2026-12-15`)** | `devflow` `60500fa`, `c614d71`, `55ad689` + `dosiq` `3d3cbc9b` | `--post` *fail-closed* modo `receipt` (`2A`) + `.agent/reviews/pr-<N>.md` *append-only* + guarda `realpath`/`git ls-files` + `reflect-gate.sh` `limit=0`/`-K`/`--max-redirs 0` + `PR` `^[0-9]+$` + `0600` anti-symlink + `setup.sh` público/`--private-vault` + `references/public-repo-security-ops.md` + matriz de triagem `pre_existing` + `AI_REVIEW.md v1.7.0`. Ver **`§10`**. |
 
 > **Sincronização `review_cards.json` (resolvida):** verificado em `dosiq` `main` via `node scripts/compile-memory-index.mjs --check` (`2026-12-09`): `compile-memory-index.mjs` (linhas `98–128`) já carrega e faz hash de `review_cards.json` automaticamente (`índice em dia (sourceHash a38be41c64f2…), 0 inválida(s)`, `612/612` cards).
 
@@ -93,6 +98,12 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 7. **Promover `claude opus` como default do Pass B (`NO-GO` em `2026-12-10`, spike `4A`):**
    - O braço `B3` (`opus` sobre `B1`) custou `$7.2776` (`$0.9097/PR` = `2,00×` o `$3.6350` do `B1 sonnet`), média `53.98s` (`1,58×` vs `34.25s` do `B1`), e saturou a janela `session_5h` do `maestro` até `100%` após apenas `5` chamadas (`+53 pp` junto a `11` `sonnet`, ~`6×` mais pressão de cota 5h por chamada que `sonnet`). Trouxe ganhos pontuais (`#980` Variante A `high`, `#993` lacuna de teste auth), mas regrediu em `#979` (`1` vs `4`), `#989` (`0` findings), `#991` (`1` vs `3`) e `#983` (`2` ruídos `low`).
    - **Decisão:** manter `sonnet` como default do Pass B (`RC6_CLAUDE_MODEL=opus` apenas opt-in manual).
+8. **Classificador heurístico/LLM de "achado de segurança?" no `--post` em repo público (`NO-GO` em `2026-12-15`, `Spec 004`):**
+   - Um único falso negativo (ex.: authz, corrida, lógica de negócio ou citação de regra privada) vaza vulnerabilidade ou contexto privado no PR público. Substituído por modo `receipt` determinístico *fail-closed*.
+9. **Regras de higiene de segurança no prompt `RC6_INSTRUCTION` (`NO-GO` em `2026-12-15`, `Spec 004`):**
+   - Compete pelo budget perto do teto `~79,6K` tokens do `agy` e não é barreira determinística. `RC6_INSTRUCTION` foi mantido em exatos `7357 B` (`delta = 0`).
+10. **PR automático no `dosiq-moat` para cada PR rotineiro do `dosiq` (`NO-GO` em `2026-12-15`, `Spec 004`):**
+    - `dosiq-moat` não possui diff de código nem ancoragem inline, e abrir um PR privado por PR público dobraria a cerimônia de merge. Substituído por `.agent/reviews/pr-<N>.md` *append-only*.
 
 ---
 
@@ -137,7 +148,11 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 3. A auditoria acima mede ação no nível do PR (`13/13` com commit de fix citando RC6), não precisão/FP individual de cada um dos `72` findings.
 
 ### 5.3. Suítes Offline do `RC6` (`devflow/tests/`, zero chamadas de LLM real)
-Última execução completa (`v3.8.0`, `2026-12-10`, `10/10` suítes `exit 0`):
+Última execução completa (`Spec 004`, `2026-12-15`, **`18/18` suítes `exit 0`** + `shellcheck`/`bash -n` limpos):
+- `tests/rc6-public-post.test.sh`: `22/22`
+- `tests/reflect-schema-privacy.test.sh`: `20/20`
+- `tests/setup.test.sh`: `32/32`
+- `tests/rc6-post-fallback.test.sh`: `12/12`
 - `tests/rc6-executive-and-tests.test.sh`: `8/8`
 - `tests/rc6-coverage-types.test.sh`: `17/17`
 - `tests/test-rank-chunks.sh`: `10/10`
@@ -145,10 +160,12 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 - `tests/rc6-phase1-manifest-relocate.test.sh`: `6/6`
 - `tests/rc6-truncation-and-selector.test.sh`: `73/73`
 - `tests/rc6-resilience.test.sh`: `40/40`
-- `tests/rc6-post-fallback.test.sh`: `12/12`
 - `tests/no-core-shadowing.test.sh`: `5/5`
 - `tests/ai-review-no-agent.test.sh`: `3/3`
-- (Também existem `tests/second-opinion.test.sh` `30/30` e `scripts/reflect-test.sh`, rodados na `v3.4.2`.)
+- `tests/mode-gate.test.sh`: `10/10`
+- `tests/second-opinion.test.sh`: `30/30`
+- `tests/ai-review-baseline.sh`: `872 B` (`exit 0`) · `tests/ai-review-paths.sh`: `5898 B` (`exit 0`)
+- `tests/skill-comply.test.sh`: `10/10` (em worktree limpo pós-commit)
 
 ---
 
@@ -161,6 +178,7 @@ Ao comparar o `RC6` contra alternativas externas (CodeRabbit, Copilot PR Review,
 3. **Alavancagem dupla dos `Review Cards` (`612/612`):** o mesmo artefato compilado melhora o `RC6` e serve de referência rápida (`~4–5 KB`) para o coder em `C1` e `RC5`, prevenindo o bug antes do PR.
 4. **Cobertura honesta e explícita:** o RC6 nunca diz "approved/clean" em silêncio quando pula tipos fora dos globs (`.java`/`.m`/`.mm`), estoura `RC6_MAX_CHUNKS`, trunca Turn 1 ou perde um pass — ele marca `partial=true` e exige declaração humana da lacuna.
 5. **Interface calibrada para não-programador full-time:** o executivo de produto decide o merge com veredicto, risco de usuário e checklist de QA manual, apoiado pela *Regra de Desempate* (o coder não pode descartar `CRITICAL`/`HIGH` sem prova executável ou `arquivo:linha`).
+6. **Fronteira público × privado *fail-closed* (`Spec 004`):** reviews detalhadas sobre código opensource + memória privada não expõem findings, payloads ou `pre_existing` em PR público, mantendo compatibilidade com `ai-review-gate.yml` e histórico *append-only* no vault privado.
 
 ---
 
@@ -220,3 +238,19 @@ Spike fatorial offline em `8` PRs congelados (`#978`, `#979`, `#980`, `#983`, `#
 | **`B3`** | `B1 + opus` | `8/8` | `15` (`0C/1H/8M/6L`) | `1` (`#983` `R-314` + `2` ruídos `low`) | `10` | `53.98s` | `$7.2776` | Delta `maestro` até pausa automática: `session_5h` `5% → 100%`, `weekly` `26% → 34%` |
 
 - **Rollout (`v3.8.0`):** promovida a síntese híbrida **`B1 + Schema Product Decisions` (`sonnet`)** em `scripts/ai-review.sh`: `RC6_PASSB_RICH_CTX=1` (união deduplicada `<=15` Review Cards / `<=6500B` + contratos `B4` no `CTXB`), `PASSB_FOCUS` generalista (`B1`) + cláusulas anti-FP de manifesto/spec, `executive_summary` obrigatório em `SCHEMA`/`SCHEMA_B` (com `product_decisions` e `behavior_deltas` obrigatórios em `SCHEMA_B` e renderizados no `--post`), filtro anti-`"placeholder"` no merge e suíte `rc6-executive-and-tests.test.sh` ampliada para `8/8`.
+
+---
+
+## 10. Hardening para Repositórios Públicos (`Spec 004`, `2026-12-15`)
+
+- **Modo `receipt` (*fail-closed*, opção `2A`) e relatório privado:**
+  - `ai-review.sh --post` consulta `gh api repos/:owner/:repo --jq .visibility` em `REPO_ROOT` (`RC6_POST_MODE=auto|receipt|full`). Em `PUBLIC`, erro de consulta ou `RC6_POST_MODE` inválido, entra em `receipt`: publica apenas cabeçalho `RC6 — Independent AI Review`, cobertura e `**Introduced:** X critical · Y high · Z medium · W low` (compatível com `ai-review-gate.yml` no `dosiq` sem alterações no workflow), com `comments: []` e zero `total`, `pre_existing`, `selector.reason`, `manual_qa` ou prosa LLM.
+  - O relatório completo vai para `.agent/reviews/pr-<N>.md` (*append-only* por rodada: `## Rodada K`, `R<K>-F<N>`, bloco `Status`) quando `.agent` passa na guarda `realpath` + `git ls-files` + `git check-ignore`; caso contrário desvia para `${TMPDIR:-/tmp}/rc6-reports/pr-<N>.md` (`0700`/`0600`) e redige `summary` na persistência do `journal`.
+- **Hardening de `reflect-gate.sh`, `ai-review.sh`, `engine-core.sh` e `setup.sh`:**
+  - `verify_schema()` (`reflect-gate.sh`) consulta PostgREST com `limit=0`, lê `.env.local` via parser estático (sem `source`), envia credenciais via `curl -K` (`0600`, fora de `argv`) com `--max-redirs 0` e nunca despeja corpo HTTP cru em `evidence`/`refutation`.
+  - `PR` validado estritamente como `^[0-9]+$` (`exit 2`); escritas em `/tmp` (`JSON_OUT`, fallback dumps, preamble keep, `rc6_status_init`) usam escrita atômica `0600` anti-symlink.
+  - `setup.sh` detecta repos públicos (`--public`/`--private`/`--private-vault <path>`), adiciona `.agent` e `plans` **sem barra final** no `.gitignore` (cobrindo diretórios e symlinks), alerta sobre `git ls-files` e recusa vaults internos ou diretórios reais pré-existentes.
+- **Operação e triagem `pre_existing`:**
+  - Runbook `references/public-repo-security-ops.md` (3 cenários, limitações reais do *Temporary Private Fork* sem GitHub Actions/Vercel, *Private Vulnerability Reporting*, redação defensiva) alinhado a `skills/devflow-{code,ceremony}/SKILL.md` e `dosiq/docs/standards/AI_REVIEW.md` (`v1.7.0`).
+  - Triagem obrigatória **Segurança vs Funcional** com **regra anti-buraco-negro**: todo `[!] Pre-existing` adiado exige destino rastreável na `nota:` (Issue/backlog para funcional; referência privada/Advisory para segurança).
+- **Validação em campo (`SC-004`):** exercitado em produção no `dosiq#1008` (`12/12` chunks, `30` achados gravados e triados em `dosiq-moat/agent/reviews/pr-1008.md` sem exposição de findings no PR público).
