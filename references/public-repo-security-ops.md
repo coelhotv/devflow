@@ -13,11 +13,13 @@ Ao receber achados do RC6 ou relatos de segurança em um repositório público, 
 Achado de segurança ou revisão em repositório PUBLIC
   ├─ Código novo do PR (introduced: true, ainda fora de produção)
   │    └─▶ Cenário 1: modo receipt no PR + resolução em .agent/reviews/pr-<N>.md
-  ├─ Código já em produção (introduced: false / pre_existing), severidade Baixa/Média, sem relato externo
+  ├─ Segurança pre_existing Baixa/Média (em produção, sem relato externo)
   │    └─▶ Cenário 2: STOP público + correção local-first + fast-merge com redação defensiva
-  └─ Código já em produção (pre_existing Crítico/Alto) OU relato externo de vulnerabilidade
+  └─ Segurança pre_existing Crítica/Alta OU relato externo de vulnerabilidade
        └─▶ Cenário 3: GitHub Security Advisory + Temporary Private Fork
 ```
+
+> Nota: bugs **funcionais** `pre_existing` (sem impacto de segurança/privacidade) **não** entram nos Cenários 2/3 de sigilo de vulnerabilidades — seguem a matriz de triagem em §3.
 
 ### Cenário 1 — Código novo do PR (`introduced: true`, fora de produção)
 1. `ai-review.sh --post` detecta repositório `PUBLIC` (ou falha na consulta → *fail-closed*) e publica no GitHub apenas o recibo mínimo (`receipt`, opção `2A`), sem comentários inline, sem `total`/`pre_existing`, sem `manual_qa` e sem texto gerado pelo LLM.
@@ -25,13 +27,13 @@ Achado de segurança ou revisão em repositório PUBLIC
 3. Aplique ou recuse cada achado localmente, registrando a disposição no próprio `.agent/reviews/pr-<N>.md`.
 4. Ao rodar nova revisão no mesmo PR, `--post` preserva suas marcações anteriores e anexa `## Rodada <K>`.
 
-### Cenário 2 — `pre_existing` Baixo/Médio (em produção, sem relato externo)
+### Cenário 2 — Segurança `pre_existing` Baixo/Médio (em produção, sem relato externo)
 1. **STOP de divulgação pública:** nunca comente detalhes da falha no PR atual, não abra Issue pública e não mencione o caminho vulnerável em `CHANGELOG.md` antes do patch estar em produção.
 2. Marque o achado no relatório privado como `[!] Pre-existing` (não bloqueia o PR de origem se não foi introduzido por ele, mas entra na fila imediata de correção).
 3. Corrija e valide localmente (*local-first*): testes unitários/integração, lint e `reflect-gate.sh` antes de abrir o PR de correção.
-4. Abra o PR de correção para *fast-merge* usando **redação defensiva** (veja §5) no título, descrição, commit e `CHANGELOG.md`.
+4. Abra o PR de correção para *fast-merge* usando **redação defensiva** (veja §4) no título, descrição, commit e `CHANGELOG.md`.
 
-### Cenário 3 — `pre_existing` Crítico/Alto ou relato externo (GitHub Security Advisory + *Temporary Private Fork*)
+### Cenário 3 — Segurança `pre_existing` Crítico/Alto ou relato externo (GitHub Security Advisory + *Temporary Private Fork*)
 Use quando a falha já está em produção com impacto alto/crítico ou veio por relato externo privado:
 1. No GitHub do repositório público, acesse **Security → Advisories → New draft security advisory**.
 2. Preencha impacto, versões afetadas e severidade no rascunho privado (invisível ao público).
@@ -83,7 +85,18 @@ Use quando a falha já está em produção com impacto alto/crítico ou veio por
   - `[ ] Pendente` — aguardando triagem/correção.
   - `[x] Aplicado` — corrigido no código (registrar `commit:` e `nota:`).
   - `[-] Recusado` — falso positivo ou não aplicável (registrar `nota:` com prova verificável).
-  - `[!] Pre-existing` — dívida pré-existente em produção (seguir Cenário 2 ou 3).
+  - `[!] Pre-existing` — dívida pré-existente em produção (obrigatório registrar destino rastreável na `nota:`).
+
+### Triagem obrigatória de `[!] Pre-existing` (Segurança vs Funcional)
+
+| Tipo de `pre_existing` | Regra padrão | Exceção / Ação obrigatória |
+|---|---|---|
+| **Segurança — Crítico / Alto** | **NUNCA** no PR de feature; **STOP** público | Abrir *GitHub Security Advisory* + *Temporary Private Fork* (Cenário 3) e registrar ID do draft na `nota:`. |
+| **Segurança — Baixo / Médio** | **NUNCA** comentar no PR público nem abrir Issue pública | Registrar em backlog privado (`dosiq-moat`/vault) e executar Cenário 2 (*local-first + fast-merge* com redação defensiva); registrar referência privada na `nota:`. |
+| **Funcional — Crítico / Alto** *(ex.: cálculo crítico de domínio)* | Não bloqueia tecnicamente o merge, mas exige **alerta explícito ao operador** | Operador decide entre hotfix imediato ou follow-up rastreável; nunca descartar silenciosamente. |
+| **Funcional — Médio / Baixo** | **Adiar por padrão** (protege `git bisect`, escopo e rollback) | Correção no PR atual só é permitida se cumprir os **3 critérios juntos**: **(1)** mesmo arquivo/bloco já editado no PR; **(2)** fix cirúrgico de 1–5 linhas sem impacto arquitetural/performance (ex.: sem adicionar timers em itens de lista); **(3)** coberto pelos testes já rodados no PR. |
+
+- **Regra anti-buraco-negro:** marcar `[!] Pre-existing` em `pr-<N>.md` sem destino vivo não é resolução. Todo item adiado exige destino rastreável registrado na `nota:` (ID/link de Issue ou item no backlog para funcional; referência privada/Advisory para segurança) — nunca uma nota vaga como `"fila Cenário 2"` para bug funcional.
 
 ---
 

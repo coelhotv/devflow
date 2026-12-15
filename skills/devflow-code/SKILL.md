@@ -1141,10 +1141,11 @@ READ THE LAST STDERR LINE, then the JSON — they must say the same thing:
 - If a finding recurs (>2x same project) → propose AP-NNN to operator (same as RC5).
 
 If RC6 reports Critical/High with `introduced:true` → STOP and await operator decision (do not auto-fix,
-do not proceed). Findings with `introduced:false` (pre-existing latent bugs surfaced in touched code) are
-reported for triage but do NOT block THIS PR's merge — log them for a separate fix so the merge gate keys
-on regressions, not on debt the PR merely stood next to. Em repositório público, achados de segurança
-`pre_existing` (`introduced:false`) disparam **STOP de divulgação pública** (não comentar no PR nem abrir Issue pública) — seguir `references/public-repo-security-ops.md` (Cenário 2 *local-first + fast-merge* ou Cenário 3 *GitHub Security Advisory* + *Temporary Private Fork*, com redação defensiva).
+do not proceed). Findings with `introduced:false` (`pre_existing`) do NOT block THIS PR's merge, mas
+exigem triagem distinta por natureza:
+- **Segurança `pre_existing` em repo público:** **STOP de divulgação pública** (nunca comentar no PR nem abrir Issue pública) — seguir `references/public-repo-security-ops.md` (Cenário 2 *local-first + fast-merge* ou Cenário 3 *GitHub Security Advisory* + *Temporary Private Fork*, com redação defensiva).
+- **Funcional `pre_existing`:** Critical/High exige **alerta explícito ao operador** (hotfix imediato vs follow-up); Medium/Low é **adiado por padrão** (correção no PR atual só se cumprir os 3 critérios cirúrgicos juntos: mesmo arquivo/bloco já tocado, 1–5 linhas sem risco arquitetural/perf, coberto pelos testes do PR).
+- **Regra anti-buraco-negro:** todo `[!] Pre-existing` adiado exige destino rastreável na `nota:` de `.agent/reviews/pr-<N>.md` (Issue/backlog para funcional; referência privada/Advisory para segurança).
 
 **Regra de Desempate (Refutação de Achados `CRITICAL`/`HIGH`):**
 - Nenhum achado `CRITICAL` ou `HIGH` (`introduced:true`) do RC6 pode ser descartado como "falso positivo" apenas por argumento textual do agente autor.
