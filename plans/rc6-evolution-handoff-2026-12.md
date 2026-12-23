@@ -18,6 +18,8 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 - `introduced` Critical+High subiu **`3,5×`** (`0,11 → 0,38`/PR).
 - **`13/13` (`100%`)** dos PRs com findings pós-`v3.5.0` geraram commits explícitos de correção citando o RC6, e apenas `1/16` sofreu truncamento (sinalizado pelo guarda `@core 1.3.0`).
 
+**Atualização `2026-12-15` — lote `#998`–`#1009` (`9` PRs com RC6; ver `§5.2.1`):** `74` findings (`8,22`/PR, `5,04`/1k LOC) em PRs `73%` maiores (`1.630` LOC), `9/9` com finding, `4` Critical+High *introduced* (`0,44`/PR). Truncamento subiu para `2/9` (`#1003`, `#1008`) e `#1008`/`#1009` já rodaram em modo `receipt`.
+
 ---
 
 ## 2. Arquitetura Atual & Mapa de Arquivos
@@ -114,7 +116,7 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 - **Seletor `prod` (`--no-graph --related-paths`) pós-`499` Review Cards:** `R@5 = 13/28 (46,4%)`, `A1_s@5 = 8/28 (28,6%)`, `nw_s@5 = 15/28 (53,6%)`, `R@20 = 16/28 (57,1%)`, `R@60 = 19/28 (67,9%)`, `078 R@5 = 4/6`.
 - **Expansão `499 → 611` cards (`H`/`I`/`J`):** zero regressão em nenhuma métrica do `C7` (`078=4/6`), compressão total `-82,4%`.
 
-### 5.2. Produção no DosIQ — Antes × Transição × Depois (`39` PRs mergeados com RC6 `#950`–`#997`, `2026-11-13` a `2026-12-06`)
+### 5.2. Produção no DosIQ — Antes × Transição × Depois (`39` PRs mergeados com RC6 `#950`–`#997`, `2026-11-13` a `2026-12-06`; lote posterior em `§5.2.1`)
 
 | Métrica | **ANTES (`<=#971`, `n=19`)** | **TRANSIÇÃO (`#973`–`#977`, `n=4`)** | **DEPOIS (`#978`–`#997`, `n=16`)** | Variação (Antes → Depois) |
 |---|---:|---:|---:|---|
@@ -146,6 +148,35 @@ Após o sunset do `gemini-code-assist[bot]` (`2026-07-17`), o `RC6` (`scripts/ai
 1. Amostra pós-`v3.5.0` de `n=16` PRs (`39` PRs no total ao longo de ~3,5 semanas), com PRs médios `42%` menores (`942` vs `1.629 LOC`).
 2. `test_coverage_alert` disparou `0/16` porque todos os PRs críticos de `#978`–`#997` já incluíram testes (alerta validado offline, ainda não exercitado em campo).
 3. A auditoria acima mede ação no nível do PR (`13/13` com commit de fix citando RC6), não precisão/FP individual de cada um dos `72` findings.
+
+### 5.2.1. Lote novo `#998`–`#1009` (atualização `2026-12-15`)
+
+**Fontes:** `prs`/comentários do `dosiq` (gravados em `scratch/raw/`), `gh api` (`additions`+`deletions`, `changed_files`), `dosiq-moat/agent/memory/journal/2026-W50|W51.jsonl` (`type: ai_review`), `dosiq-moat/agent/memory/events.jsonl` (`ai_review_complete`, cobertura/truncamento) e `dosiq-moat/agent/reviews/pr-{1008,1009}.md`. Dos `12` PRs mergeados, `9` tiveram RC6; `#999`, `#1006` e `#1007` não têm RC6 (só `delivery`).
+
+| Métrica | **DEPOIS (`#978`–`#997`, `n=16`)** | **NOVO (`#998`–`#1009`, `n=9`)** |
+|---|---:|---:|
+| Tamanho médio do PR | `942 LOC` (`23,0` arqs) | `1.630 LOC` (`56,0` arqs) |
+| Findings totais (inclui `pre_existing`) | `72` (`4,50`/PR) | `74` (`8,22`/PR) |
+| Findings só *introduced* | n/d (baseline só inline) | `71` (`7,89`/PR, `4,84`/1k LOC) |
+| Densidade (findings / 1k LOC) | `4,78` | `5,04` |
+| PRs com ≥1 finding | `13/16` (`81,2%`) | `9/9` (`100%`) |
+| `introduced` Critical+High / PR | `0,38` (`6`) | `0,44` (`4`: `#1003` 1C+2H, `#1008` 1H) |
+| Regras citadas (únicas por PR no journal) | `32` (`2,00`/PR) | `32` (`3,56`/PR) |
+| Truncamento (`agy`) | `1/16` (`#992`) | `2/9` (`#1003`, `#1008`, 1 chunk cada) |
+| `partial` | `7/16` (tipos `.kt/.sh/.sql`) | `3/9` (`#998`, `#1003`, `#1008`; `not_reviewed_by_type` vazio) |
+| Commits de correção pós-RC6, `Resumo Executivo`, `Ext #9` | `13/13`, `16/16`, `8/16` | não medido |
+
+**Destaques:**
+- `#1003` (lembretes/alertas no fuso da usuária): único `critical` desde `v3.5.0` (`OLD` NULL em `INSERT`), corrigido em `13f061e4` + `1d3e0b4e`.
+- `#1008` (agenda no fuso, `234` arqs, `12` chunks `agy+claude`): primeiro PR em modo `receipt` (`SC-004`); `30` achados (`0c/1h/19m/10l`, *introduced* `0c/1h/18m/8l`, `3` `pre_existing`), `1 high` recusado com prova, `26` aplicados; triagem só em `dosiq-moat/agent/reviews/pr-1008.md`.
+- `#1009` (follow-up, `receipt`): `2` lows de higiene de teste, aplicados em `6513c971`; fechou os `3` `pre_existing` do `#1008`.
+- `#998` rodou só com `claude` (`agy` indisponível).
+
+**Ressalvas desta coluna:**
+1. `n=9` e PRs `73%` maiores que o `DEPOIS`; densidade é comparável, findings/PR não.
+2. O `DEPOIS` foi contado só por comentários inline (sem separar `pre_existing`); o lote novo usa totais do journal, que incluem `pre_existing` (`#1008`: `1m+2l`). Regras citadas também usam contagens diferentes (únicas/PR vs. citações nos comentários).
+3. Baseline exclui `#981`, `#984`, `#994`, `#995` (sem RC6; confirmado: LOC total `15.067`).
+4. Dados do `#1008`/`#1009` vêm do vault privado (modo `receipt` não publica findings).
 
 ### 5.3. Suítes Offline do `RC6` (`devflow/tests/`, zero chamadas de LLM real)
 Última execução completa (`Spec 004`, `2026-12-15`, **`18/18` suítes `exit 0`** + `shellcheck`/`bash -n` limpos):
