@@ -580,6 +580,14 @@ All gates must pass AND all DoD items must be checked before proceeding to C5.
     "I checked the file and it looked OK" is not verification — cite the line.
 ```
 
+### RC5 no fluxo Coding — entre o C4 e o C5 (Tier 1+; Tier 0 pula)
+
+Com os gates do C4 verdes, rode o RC5 (seção *R1*, abaixo) sobre o diff, antes do C5 e de qualquer push.
+
+- É a forma avulsa do RC5, não uma troca de modo: `session.mode` continua `coding` e não é preciso novo comando do operador.
+- Se o RC5 alterar código, repita os gates do C4 antes de seguir.
+- Se houver item ASK, PARE e aguarde a decisão do operador antes do C5.
+
 ### C5 — Post-Code Protocol (mandatory — do not skip)
 
 Execute this checklist IN ORDER:
@@ -741,13 +749,14 @@ Execute this checklist IN ORDER:
       ✅ Write to disk and verify
 
   [ ] 9. IF journal_entries_since_distillation >= genes.memory_distillation_threshold
-      → trigger Distillation Mode
+      → avise o operador que está na hora do `/devflow-distill` e PARE. NÃO inicie o modo
+        Distillation: quem inicia modo é o operador (R-065).
 ```
 
 ### Integration with /deliver-sprint
 ```
 BEFORE /deliver-sprint: run DEVFLOW Bootstrap (phases 0 + C1 + C2)
-DURING /deliver-sprint: follow C3 + C4 as implementation constraints
+DURING /deliver-sprint: follow C3 + C4 as implementation constraints; run RC5 before the push (Tier 1+)
 AFTER /deliver-sprint:  run DEVFLOW C5 (Post-Code Protocol — memory update)
 
 If /deliver-sprint is not available, follow C1-C5 directly.

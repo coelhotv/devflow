@@ -59,7 +59,7 @@ Default values in `evolution/genes.json`:
 
 | Gene | Default | Description |
 |------|---------|-------------|
-| `memory_distillation_threshold` | 15 | Journal entries before auto-distillation |
+| `memory_distillation_threshold` | 15 | Journal entries before the agent tells the operator that distillation is due |
 | `auto_promote_rule_after_incidents` | 2 | Incident count to trigger global promotion candidate |
 | `require_adr_for_schema_changes` | true | Gate on schema modifications |
 | `require_adr_for_api_breaking_changes` | true | Gate on breaking API changes |

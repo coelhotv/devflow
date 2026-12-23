@@ -421,12 +421,11 @@ the executor (proves) and the auditor (RC5 — checks the proof exists, not just
 
 ## Memory Distillation Trigger
 
-Distillation activates when:
+Distillation is due when:
 - `state.json: memory.journal_entries_since_distillation >= genes.memory_distillation_threshold`
 - `sessions/events.jsonl` entry count >= 200
-- Manual invocation: `/devflow distill`
 
-When auto-triggered during a coding session: complete the current task first, then run Distillation Mode at the end of the session.
+It starts only when the operator invokes `/devflow distill` (R-065). When it comes due during a coding session: complete the current task first, then tell the operator at the end of the session and STOP.
 
 ---
 
