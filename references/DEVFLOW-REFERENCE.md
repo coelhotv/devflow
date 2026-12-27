@@ -19,6 +19,7 @@
     DECISIONS_INDEX.md          ← ADR Sparse Index
     CONTRACTS_INDEX.md          ← Contracts Sparse Index
     KNOWLEDGE_INDEX.md          ← Knowledge Sparse Index
+    review_cards.json           ← Optional Review Cards sidecar (R/AP/CON/ADR; references/review-cards.md)
 
     rules/[category]/[id].md    ← YAML-backed detail files
     anti-patterns/[cat]/[id].md

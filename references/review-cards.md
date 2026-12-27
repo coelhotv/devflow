@@ -167,6 +167,7 @@ node scripts/review-cards.mjs --apply-json - < cards.json
 |---|---|---|
 | `RC6_CARDS_MODEL` | `gemma4:12b-mlx` | Modelo Ollama usado pelo `--sync` (sobrescrevível por `--model`). |
 | `RC6_OLLAMA_URL` | `http://127.0.0.1:11434` | Endpoint base do Ollama local (sobrescrevível por `--ollama-url`). |
+| `RC6_RETRY_DELAY_MS` | `1500` | Delay em ms antes do retry `1x` em erro transitório de transporte do Ollama. |
 
 ### Flags principais
 

@@ -107,6 +107,7 @@ devflow/
 
   references/
     DEVFLOW-REFERENCE.md           ← file map, genes, state machine
+    review-cards.md                ← Review Cards contract, Ollama setup & D5.5 sync
     *.md                           ← additional reference material
 
   plans/
@@ -134,6 +135,7 @@ devflow/
     ai-review.sh                   ← RC6 independent review (agy/claude, chunked)
     second-opinion.sh              ← cold second opinion on spec/plan/analysis
     rc6_graph_context.py           ← B1 graph packing, B2 callees, B3 line nums, B4 CON/ADR
+    review-cards.mjs               ← Review Cards lifecycle via local Ollama (R/AP/CON/ADR)
     eval-rc6-corpus.py             ← offline C7 corpus evaluator
     skill-comply.sh                ← measures whether a skill step is followed
     mode-gate.sh / reflect-gate.sh ← mechanical gates (no LLM)
