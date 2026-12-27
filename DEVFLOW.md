@@ -1,1 +1,1 @@
-/Users/coelhotv/SKILLS/devflow/SKILL.md
+SKILL.md

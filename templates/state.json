@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "3.0",
   "project": {
     "name": "{{PROJECT_NAME}}",
     "slug": "{{PROJECT_SLUG}}",
@@ -11,20 +11,25 @@
     "id": null,
     "started_at": null,
     "mode": null,
+    "flow": "strict",
     "goal": null,
     "goal_type": null,
-    "status": "idle"
+    "tier": null,
+    "spec_dir": null,
+    "status": "idle",
+    "handoff": null
   },
   "memory": {
     "rules_count": 0,
     "anti_patterns_count": 0,
     "decisions_count": 0,
     "contracts_count": 0,
+    "knowledge_count": 0,
     "last_distillation": null,
     "journal_entries_since_distillation": 0
   },
   "evolution": {
-    "genes_version": "1.0",
+    "genes_version": "3.0",
     "pending_mutations": []
   },
   "quality_gates": {

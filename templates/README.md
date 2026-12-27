@@ -162,4 +162,4 @@ grep -L "^status:" .agent/memory/decisions/*/*.md
 
 - `DEVFLOW.md` — Full specification
 - `README.md` — User-facing DEVFLOW documentation
-- `examples/` — Complete example items from dosiq project
+- `examples/` — Complete example items

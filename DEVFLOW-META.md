@@ -3,6 +3,8 @@
 > Carregado sob demanda — apenas quando `/devflow meta-evolve` é invocado.
 > Não faz parte do bootstrap normal.
 >
+> **Pilotos v2.4–v3.0:** os relógios de falsificação só correm em projeto consumidor com ledger ativo commitado; nenhum piloto tem veredicto ainda.
+>
 > ⚠️ **APLICAR ≠ OBSERVAR.** Agentes não **aplicam** mutação autonomamente — isso continua exigindo
 > este arquivo, o comando e aprovação humana (R-065). Mas **observar atrito** com o DEVFLOW é passo
 > normal do C5 (`1c`) e **não** requer ler este arquivo: é uma linha em
