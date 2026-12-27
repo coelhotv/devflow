@@ -173,6 +173,41 @@ Status values:
 
 ---
 
+## Review Cards Sidecar (`.agent/memory/review_cards.json`)
+
+Optional normative distillation sidecar maintained by `scripts/review-cards.mjs` (see [references/review-cards.md](../references/review-cards.md)). Consumed *fail-open* by `select-rules.mjs --format card`, `rc6_graph_context.py` (`B4`), and `second-opinion.sh` (`C6`); `K-NNN` knowledge items are excluded.
+
+```json
+{
+  "version": 1,
+  "model": "gemma4:12b-mlx",
+  "prompt_version": "v2-ptbr-2shot-4class",
+  "updated_at": "2026-12-27T04:50:00.000Z",
+  "cards": {
+    "ADR-001": "ADR-001 | decision | scope: billing_ledger / amount_cents | decided: ... | forbidden: ...",
+    "AP-001": "AP-001 | critical | when: ... | inv: ... | bad: ... -> fix: ...",
+    "CON-001": "CON-001 | contract | surface: ... | guarantees: ... | breaking: ...",
+    "R-001": "R-001 | high | when: ... | inv: ... (exc: ...) | bad: ... -> fix: ..."
+  },
+  "source_hashes": {
+    "ADR-001": "<sha256-hex>",
+    "AP-001": "<sha256-hex>",
+    "CON-001": "<sha256-hex>",
+    "R-001": "<sha256-hex>"
+  }
+}
+```
+
+| Class | UTF-8 Max (Target) | Rendered Format |
+|---|---|---|
+| `R` / `AP` | `<= 450 B` (`420 B`) | `ID \| severity \| when: <applies_when> \| inv: <invariant> [(exc: <exception>)] \| bad: <violation_pattern> -> fix: <fix_pattern>` |
+| `ADR` | `<= 550 B` (`490 B`) | `ADR-NNN \| decision \| scope: <scope> \| decided: <decided> \| forbidden: <forbidden>` |
+| `CON` | `<= 1200 B` (`850 B`) | `CON-NNN \| contract \| surface: <surface> \| guarantees: <guarantees> \| breaking: <breaking>` |
+
+Details on deterministic guardrails, anti-churn source hashes, local Ollama setup, CLI exit codes, and `--apply-json` fallback live in [references/review-cards.md](../references/review-cards.md).
+
+---
+
 ## Rule Detail Template
 
 ```markdown

@@ -583,6 +583,37 @@ else
   bad "b4_off: RC6_CONTRACTS=0 still emitted contracts block"
 fi
 
+python3 - <<'PY' "$R4/.agent/memory/review_cards.json"
+import json, sys
+head = "CON-048 | contract | surface: cmedStrengths / computeDose | guarantees: "
+tail = " EMENDA_VIGENTE_B4"
+pad = ("dose validation rule active " * 40)[:960 - len(head) - len(tail)]
+card = head + pad + tail
+with open(sys.argv[1], "w") as f:
+    json.dump({"version": 1, "cards": {"CON-048": card}}, f)
+PY
+FAKE_AGY_USAGE_MODE=t1_safe run4 b4_cards
+if grep -q '\[CON-048\] contract | surface: cmedStrengths / computeDose' "$D/prompt_1.txt" \
+   && ! grep -q '\[CON-048\] CON-048 |' "$D/prompt_1.txt" \
+   && grep -q 'EMENDA_VIGENTE_B4' "$D/prompt_1.txt" \
+   && ! grep -q 'Sidecar `cmedStrengths` aligned with' "$D/prompt_1.txt" \
+   && grep -q '\[ADR-130\].*Manual dose registration window' "$D/prompt_1.txt" \
+   && ! grep -q '\[CON-018\]' "$D/prompt_1.txt" \
+   && ! grep -q '\[CON-099\]' "$D/prompt_1.txt"; then
+  ok "b4_review_cards: CON-048 uses review_cards.json (>860 chars, no duplicate prefix) and ADR-130 falls back to index"
+else
+  bad "b4_review_cards: unexpected review_cards.json rendering in prompt_1.txt"
+fi
+
+printf '{corrupt json\n' > "$R4/.agent/memory/review_cards.json"
+FAKE_AGY_USAGE_MODE=t1_safe run4 b4_corrupt
+if grep -q '\[CON-048\].*Sidecar `cmedStrengths` aligned with' "$D/prompt_1.txt"; then
+  ok "b4_review_cards_corrupt: corrupt review_cards.json fails open to index line"
+else
+  bad "b4_review_cards_corrupt: expected fail-open fallback to CON-048 index line"
+fi
+rm -f "$R4/.agent/memory/review_cards.json"
+
 echo "== 13. Output language standardization (RC6_LANG) & reflect-gate C4"
 if grep -q 'LANGUAGE: write "summary", "issue", "causation", and "fix" in pt-BR' "$D/prompt_1.txt"; then
   ok "lang_default: prompt enforces pt-BR output language by default"

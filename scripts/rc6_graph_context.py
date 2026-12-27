@@ -905,6 +905,28 @@ _STOP_SYMBOLS = {
 }
 
 
+def _load_review_cards(mem_dir: Path) -> dict[str, str]:
+    cards_path = mem_dir / "review_cards.json"
+    if not cards_path.is_file():
+        return {}
+    try:
+        parsed = json.loads(cards_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    raw = parsed.get("cards") if isinstance(parsed.get("cards"), dict) else parsed
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if isinstance(k, str) and isinstance(v, str):
+            val = v.strip()
+            if val:
+                out[k] = val
+    return out
+
+
 def cmd_contracts(diff_path: str, files_path: str, repo_root: str, max_bytes: int) -> None:
     if max_bytes <= 0:
         return
@@ -915,6 +937,8 @@ def cmd_contracts(diff_path: str, files_path: str, repo_root: str, max_bytes: in
     ]
     if not any(p.is_file() for _, p in index_files):
         return
+
+    review_cards = _load_review_cards(mem_dir)
 
     try:
         diff_text = Path(diff_path).read_text(encoding="utf-8", errors="replace")
@@ -945,7 +969,9 @@ def cmd_contracts(diff_path: str, files_path: str, repo_root: str, max_bytes: in
             if eid in seen_ids:
                 continue
             head_prefix = rest[:90].lower()
-            if any(w in head_prefix for w in ("retired", "retirado", "superseded", "⚰️")):
+            if not re.search(r"parcialmente\s+superad[oa]", head_prefix) and any(
+                w in head_prefix for w in ("retired", "retirado", "superseded", "⚰️")
+            ):
                 continue
             seen_ids.add(eid)
 
@@ -978,10 +1004,13 @@ def cmd_contracts(diff_path: str, files_path: str, repo_root: str, max_bytes: in
             if score <= 0:
                 continue
 
-            # Strip trailing markdown link `-> [...]` to keep summary compact
-            clean = re.sub(r"\s*(?:->|→)\s*\[[^\]]+\]\([^)]+\)\s*$", "", rest).strip()
-            if len(clean) > 860:
-                clean = clean[:857].rstrip() + "..."
+            if eid in review_cards:
+                clean = re.sub(rf"^{re.escape(eid)}\s*\|\s*", "", review_cards[eid]).strip()
+            else:
+                # Strip trailing markdown link `-> [...]` to keep summary compact
+                clean = re.sub(r"\s*(?:->|→)\s*\[[^\]]+\]\([^)]+\)\s*$", "", rest).strip()
+                if len(clean) > 860:
+                    clean = clean[:857].rstrip() + "..."
             scored.append((score, kind_order, eid, clean, matched[:4]))
 
     if not scored:

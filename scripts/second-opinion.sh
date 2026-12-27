@@ -110,7 +110,7 @@ if [ "$SO_GROUNDING" = 1 ]; then
     SO_REPO_ROOT="$(git -C "$SPEC_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
   fi
   python3 - "$SPEC_DIR" "$SO_REPO_ROOT" "$CTX" "$GROUNDING" "$CTX_TOTAL_MAX" <<'PYG'
-import os, re, sys
+import json, os, re, sys
 spec_dir, repo_root, ctx_path, out_path, max_total_s = sys.argv[1:6]
 max_total = int(max_total_s)
 
@@ -165,6 +165,19 @@ cited = sorted(set(re.findall(r"\b(?:CON|ADR)-\d{3}\b", ctx_text)))
 rem = min(12000, headroom - used - 128)
 if cited and rem > 256:
     mem_dir = os.path.join(repo_root, ".agent", "memory")
+    review_cards = {}
+    cards_path = os.path.join(mem_dir, "review_cards.json")
+    if os.path.isfile(cards_path):
+        try:
+            parsed_rc = json.load(open(cards_path, encoding="utf-8", errors="replace"))
+            if isinstance(parsed_rc, dict):
+                raw_rc = parsed_rc.get("cards") if isinstance(parsed_rc.get("cards"), dict) else parsed_rc
+                if isinstance(raw_rc, dict):
+                    for k, v in raw_rc.items():
+                        if isinstance(k, str) and isinstance(v, str) and v.strip():
+                            review_cards[k] = v.strip()
+        except (OSError, ValueError, TypeError):
+            review_cards = {}
     entries = {}
     for idx_name in ("CONTRACTS_INDEX.md", "DECISIONS_INDEX.md"):
         ip = os.path.join(mem_dir, idx_name)
@@ -173,10 +186,14 @@ if cited and rem > 256:
         for raw_line in open(ip, encoding="utf-8", errors="replace"):
             m = re.match(r"^- \*\*\[((?:CON|ADR)-\d{3})\]\*\*\s*(.+)$", raw_line.strip())
             if m and m.group(1) in cited and m.group(1) not in entries:
-                clean = re.sub(r"\s*(?:->|→)\s*\[[^\]]+\]\([^)]+\)\s*$", "", m.group(2)).strip()
-                if len(clean) > 900:
-                    clean = clean[:897].rstrip() + "..."
-                entries[m.group(1)] = f"- [{m.group(1)}] {clean}"
+                cid = m.group(1)
+                if cid in review_cards:
+                    clean = re.sub(rf"^{re.escape(cid)}\s*\|\s*", "", review_cards[cid]).strip()
+                else:
+                    clean = re.sub(r"\s*(?:->|→)\s*\[[^\]]+\]\([^)]+\)\s*$", "", m.group(2)).strip()
+                    if len(clean) > 900:
+                        clean = clean[:897].rstrip() + "..."
+                entries[cid] = f"- [{cid}] {clean}"
     cited_lines = []
     c_used = 0
     for cid in cited:

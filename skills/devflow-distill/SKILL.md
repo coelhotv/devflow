@@ -233,6 +233,35 @@ DO NOT skip steps 2 and 4 to save time — silent counter drift is a
 recurring bug detected in prior distills (PR #559 / AP-161).
 ```
 
+### D5.5 — Review Cards Sync (when `.agent/memory/review_cards.json` exists)
+```
+ONLY run when `.agent/memory/review_cards.json` exists in the project (opt-in sidecar; see
+`~/SKILLS/devflow/references/review-cards.md`). Covers all 4 normative classes: R, AP, CON, ADR.
+
+1. Check drift:
+     node ~/SKILLS/devflow/scripts/review-cards.mjs --check --json
+   - If `unhashed` is non-empty (legacy v1 sidecar without `source_hashes`):
+     run `node ~/SKILLS/devflow/scripts/review-cards.mjs --stamp-hashes` (0 LLM calls).
+
+2. If `missing`, `stale`, or `orphan` is non-empty:
+     node ~/SKILLS/devflow/scripts/review-cards.mjs --prune --sync
+   - Exit 0: all cards synced (Ollama local `gemma4:12b-mlx`, incremental delta only).
+   - Exit 3 (Ollama offline):
+     - If `len(missing) + len(stale) <= 5`: generate the cards following the JSON schema in
+       `~/SKILLS/devflow/references/review-cards.md` and apply deterministically via:
+         node ~/SKILLS/devflow/scripts/review-cards.mjs --apply-json -
+     - If `len(missing) + len(stale) > 5`: do NOT fail silently — record
+       `pending_review_cards: [<IDs>]` in the distillation journal entry AND surface it in
+       the closing report (D6).
+   - Exit 1: report every failed ID + validation error verbatim; keep already-saved cards.
+
+3. Recompile project memory index (only if the project has `scripts/compile-memory-index.mjs`):
+     node scripts/compile-memory-index.mjs && node scripts/compile-memory-index.mjs --check
+
+4. Record in the distillation journal entry:
+     "review_cards": {"generated": N, "updated": N, "pruned": N, "pending": [...], "backend": "ollama|apply-json|pending"}
+```
+
 ### D6 — Distillation Complete & State Update
 ```
 After D5 reconciliation, acquire lock → update state.json:
@@ -252,10 +281,12 @@ Append to evolution/evolution_log.jsonl:
 Write journal entry to memory/journal/YYYY-WWW.jsonl with distillation summary
 ```
 
-**SURFACE THE PROPOSALS IN THE CLOSING REPORT — this is the reader, and it is a person.**
+**SURFACE THE PROPOSALS (AND `pending_review_cards`) IN THE CLOSING REPORT — this is the reader, and it is a person.**
 Any `devflow_mutation_proposal` emitted at D3.5 MUST appear in the text the operator reads when
-this mode ends: the section it affects, the 3+ citations, and the draft. Appending it to
-`evolution_log.jsonl` and saying nothing does NOT count as surfacing.
+this mode ends: the section it affects, the 3+ citations, and the draft. Likewise, if D5.5 left
+any `pending_review_cards` (e.g., Ollama offline with delta `> 5`), list those IDs and the exact
+`--sync` command to run later. Appending to `evolution_log.jsonl` or journal and saying nothing
+does NOT count as surfacing.
 
 > This requirement is not bureaucracy — it is what D4 died for. A step that writes something
 > nobody reads is a gate reporting success for an operation with no consumer (AP-325 family), and

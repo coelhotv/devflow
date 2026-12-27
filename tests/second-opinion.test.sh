@@ -168,6 +168,35 @@ if [ "$WANT_ALL" = 1 ]; then
     || bad "override --tier2 falhou: $(cat "$T/agy.argv")"
   [ "$(jq_py 'd["truncated"]')" = True ] && ok "truncated=true propagado de ENGINE_LAST_TRUNCATED" \
     || bad "truncated nao propagado: $(cat "$T/out.json")"
+
+  python3 - <<'PY' "$RC6R/.agent/memory/review_cards.json"
+import json, sys
+head = "CON-048 | contract | surface: cmedStrengths / computeDose | guarantees: "
+tail = " EMENDA_VIGENTE_C6"
+pad = ("dose validation rule active " * 40)[:980 - len(head) - len(tail)]
+card = head + pad + tail
+with open(sys.argv[1], "w") as f:
+    json.dump({"version": 1, "cards": {"CON-048": card}}, f)
+PY
+  reset; ln -s "$T/fake-agy" "$BIN/agy"
+  run bash "$SO" --artifact spec --spec-dir "$SDC" --tier2
+  [ "$RC" = 0 ] \
+    && grep -q '\[CON-048\] contract | surface:' "$T/prompt.txt" \
+    && ! grep -q '\[CON-048\] CON-048 |' "$T/prompt.txt" \
+    && grep -q 'EMENDA_VIGENTE_C6' "$T/prompt.txt" \
+    && ! grep -q 'Sidecar `cmedStrengths` aligned' "$T/prompt.txt" \
+    && grep -q '\[ADR-130\].*Manual registration window' "$T/prompt.txt" \
+    && ! grep -q '\[CON-099\]' "$T/prompt.txt" \
+    && ok "c6_review_cards: CON-048 usa card sem truncar em 900 chars; ADR-130 faz fallback ao indice" \
+    || bad "c6_review_cards: grounding inesperado com review_cards.json"
+
+  printf '{corrupt\n' > "$RC6R/.agent/memory/review_cards.json"
+  reset; ln -s "$T/fake-agy" "$BIN/agy"
+  run bash "$SO" --artifact spec --spec-dir "$SDC" --tier2
+  [ "$RC" = 0 ] && grep -q '\[CON-048\].*Sidecar `cmedStrengths` aligned' "$T/prompt.txt" \
+    && ok "c6_review_cards_corrupt: review_cards.json corrompido faz fail-open ao indice" \
+    || bad "c6_review_cards_corrupt: rc=$RC ou sem fallback para CON-048"
+  rm -f "$RC6R/.agent/memory/review_cards.json"
 fi
 
 echo
