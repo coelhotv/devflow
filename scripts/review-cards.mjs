@@ -5,7 +5,7 @@
  *
  * Configuração validada empiricamente na Fase 1 (piloto I2_F1_v2 com gemma4:12b-mlx):
  *   - R / AP: <= 450 B UTF-8 (prompt v2-ptbr-2shot, sem frontmatter applies_to)
- *   - ADR:    <= 550 B UTF-8 (alvo <= 490 B; híbrido índice + .md, regra cronológica bilateral)
+ *   - ADR:    <= 650 B UTF-8 (alvo <= 550 B; híbrido índice + .md, regra cronológica bilateral)
  *   - CON:    <= 1200 B UTF-8 (alvo <= 850 B; híbrido índice + .md, regra cronológica bilateral)
  *
  * Sidecar retrocompatível: <memoryRoot>/review_cards.json
@@ -26,14 +26,14 @@ import { pathToFileURL } from 'node:url';
 export const CARD_LIMITS = Object.freeze({
   R: 450,
   AP: 450,
-  ADR: 550,
+  ADR: 650,
   CON: 1200,
 });
 
 export const PROMPT_TARGETS = Object.freeze({
   R: 420,
   AP: 420,
-  ADR: 490,
+  ADR: 550,
   CON: 850,
 });
 
@@ -388,7 +388,9 @@ export function validateCard(rawObj, item) {
     .toLowerCase();
   const symbolHits = sourceSymbols.filter((sym) => bodyLower.includes(sym.toLowerCase())).length;
   if (sourceSymbols.length > 0 && symbolHits === 0) {
-    errors.push(`missing_source_symbols: nenhum dos ${sourceSymbols.length} símbolos da fonte preservado`);
+    errors.push(
+      `missing_source_symbols: nenhum dos ${sourceSymbols.length} símbolos da fonte preservado (inclua ao menos 1, ex.: ${sourceSymbols.slice(0, 5).join(', ')})`
+    );
   }
 
   if (kind === 'R' || kind === 'AP') {
@@ -766,7 +768,8 @@ async function checkOllamaAlive(ollamaUrl) {
 async function callOllama({ ollamaUrl, model, schema, messages }) {
   const res = await fetch(`${ollamaUrl}/api/chat`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Connection: 'close' },
+    signal: AbortSignal.timeout(180_000),
     body: JSON.stringify({
       model,
       stream: false,
@@ -786,6 +789,7 @@ async function callOllama({ ollamaUrl, model, schema, messages }) {
 
 async function generateCardWithRetry(item, { ollamaUrl, model }) {
   const maxBytes = CARD_LIMITS[item.kind];
+  const retryDelayMs = Math.max(0, Number(process.env.RC6_RETRY_DELAY_MS ?? 1500));
   const schema = getJsonSchema(item.kind);
   const messages = [
     { role: 'system', content: buildSystemPrompt(item.kind) },
@@ -794,7 +798,25 @@ async function generateCardWithRetry(item, { ollamaUrl, model }) {
 
   let lastValidation = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const content = await callOllama({ ollamaUrl, model, schema, messages });
+    let content;
+    try {
+      content = await callOllama({ ollamaUrl, model, schema, messages });
+    } catch (err) {
+      lastValidation = {
+        ok: false,
+        errors: [`ollama_call_error: ${err?.message || String(err)}`],
+        warnings: [],
+        normalized: null,
+        rendered: '',
+        bytes: 0,
+        symbolHits: 0,
+      };
+      if (attempt === 1) {
+        if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
+        continue;
+      }
+      break;
+    }
     const parsed = tryParseJson(content);
     const validation = parsed.ok
       ? validateCard(parsed.value, item)

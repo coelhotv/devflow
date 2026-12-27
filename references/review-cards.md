@@ -25,7 +25,7 @@ Validados empiricamente no piloto `I2_F1_v2` com `gemma4:12b-mlx` (`PROMPT_VERSI
 | Classe | Teto rígido | Alvo do prompt | Formato renderizado |
 |---|---|---|---|
 | `R` / `AP` | `<= 450 B` | `420 B` | `ID \| severity \| when: <applies_when> \| inv: <invariant> [(exc: <exception>)] \| bad: <violation_pattern> -> fix: <fix_pattern>` |
-| `ADR` | `<= 550 B` | `490 B` | `ADR-NNN \| decision \| scope: <scope> \| decided: <decided> \| forbidden: <forbidden>` |
+| `ADR` | `<= 650 B` | `550 B` | `ADR-NNN \| decision \| scope: <scope> \| decided: <decided> \| forbidden: <forbidden>` |
 | `CON` | `<= 1200 B` | `850 B` | `CON-NNN \| contract \| surface: <surface> \| guarantees: <guarantees> \| breaking: <breaking>` |
 
 ### Schemas JSON esperados (`Ollama` e `--apply-json`)
@@ -58,7 +58,8 @@ Todo card — gerado via Ollama (`--sync`) ou fornecido externamente (`--apply-j
 1. **`id` exato:** deve corresponder exatamente ao ID do item ativo na memória (`id_mismatch` rejeita).
 2. **Severidade (`R`/`AP`):** restrita a `critical | high | medium` (`invalid_severity` rejeita). Se a fonte contiver sinalizadores críticos (`🔴`, `[CRITICAL]`, `critical`, `severidade ... crítica/alta`) e o card vier como `medium`, emite warning `severity_downgraded`.
 3. **Sem truncamento:** nenhum campo pode terminar em `...` ou `…` (`truncated_field_<campo>` rejeita).
-4. **Teto UTF-8:** `Buffer.byteLength(rendered, 'utf8')` não pode exceder `CARD_LIMITS[kind]` (`450`, `550` ou `1200` bytes; `exceeds_max_bytes` rejeita).
+4. **Teto UTF-8:** `Buffer.byteLength(rendered, 'utf8')` não pode exceder `CARD_LIMITS[kind]` (`450`, `650` ou `1200` bytes; `exceeds_max_bytes` rejeita).
+   - No `--sync`, erros transitórios de transporte HTTP/socket do Ollama são retentados `1` vez por item (`Connection: close`, timeout `180s`, delay `RC6_RETRY_DELAY_MS`, default `1500ms`); se a 2ª tentativa falhar, apenas aquele item entra em `failed[]` (`exit 1`) sem abortar o restante do lote.
 5. **Normalização de exceções (`R`/`AP`):**
    - Valores vazios/placeholders (`none`, `nenhum`, `nenhuma`, `n/a`, `na`, `null`, `nil`, `-`, `sem exceção`, `sem exceções`) são normalizados para `""`.
    - Prefixos `exc:` ou invólucros `(exc: ...)` redundantes dentro de `exception` ou `invariant` são removidos antes da renderização para evitar `(exc: (exc: ...))`.

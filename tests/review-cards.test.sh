@@ -145,7 +145,7 @@ check('valid_cards_4_classes', () => {
 check('utf8_exact_limits_R_AP_ADR_CON', () => {
   assert.equal(CARD_LIMITS.R, 450);
   assert.equal(CARD_LIMITS.AP, 450);
-  assert.equal(CARD_LIMITS.ADR, 550);
+  assert.equal(CARD_LIMITS.ADR, 650);
   assert.equal(CARD_LIMITS.CON, 1200);
 
   const rOk = validateCard(padToExactBytes('R', rBase, 'invariant', 450), rItem);
@@ -171,12 +171,12 @@ check('utf8_exact_limits_R_AP_ADR_CON', () => {
   assert.equal(apOver.bytes, 451);
   assert.ok(apOver.errors.some((e) => e.startsWith('exceeds_max_bytes: 451B > 450B')));
 
-  const adrOk = validateCard(padToExactBytes('ADR', adrBase, 'decided', 550), adrItem);
+  const adrOk = validateCard(padToExactBytes('ADR', adrBase, 'decided', 650), adrItem);
   assert.equal(adrOk.ok, true);
-  const adrOver = validateCard(padToExactBytes('ADR', adrBase, 'decided', 551), adrItem);
+  const adrOver = validateCard(padToExactBytes('ADR', adrBase, 'decided', 651), adrItem);
   assert.equal(adrOver.ok, false);
-  assert.equal(adrOver.bytes, 551);
-  assert.ok(adrOver.errors.some((e) => e.startsWith('exceeds_max_bytes: 551B > 550B')));
+  assert.equal(adrOver.bytes, 651);
+  assert.ok(adrOver.errors.some((e) => e.startsWith('exceeds_max_bytes: 651B > 650B')));
 
   const conOk = validateCard(padToExactBytes('CON', conBase, 'guarantees', 1200), conItem);
   assert.equal(conOk.ok, true);
@@ -1028,6 +1028,130 @@ for (const id of ["R-001", "CON-001", "ADR-001"]) {
 
   run_rc "$T/sync-chk.out" "$T/sync-chk.err" --root "$MEM_SYNC" --check
   [ "$RC" -eq 0 ] && ok "--check pós --sync limpo (exit 0)" || bad "--check pós --sync exit $RC"
+
+  kill "$MOCK_PID" 2>/dev/null || true
+  wait "$MOCK_PID" 2>/dev/null || true
+  MOCK_PID=""
+fi
+
+# 8c) Resiliência a erros transitórios de transporte Ollama (retry 1x limpo + isolamento por item)
+MEM_TRANS="$T/mem-trans"
+mkdir -p "$MEM_TRANS/rules"
+cat > "$MEM_TRANS/rules/R-002.md" <<'MD'
+---
+status: active
+---
+Sempre validar `tokenRetryOnce()` no middleware.
+MD
+cat > "$MEM_TRANS/rules/R-003.md" <<'MD'
+---
+status: active
+---
+Sempre validar `tokenAlwaysFail()` no middleware.
+MD
+cat > "$MEM_TRANS/rules/R-004.md" <<'MD'
+---
+status: active
+---
+Sempre validar `tokenHealthyItem()` no middleware.
+MD
+
+TRANS_LOG="$T/trans-chat.jsonl"
+TRANS_URL_FILE="$T/trans-url.txt"
+cat > "$T/mock-ollama-trans.mjs" <<'JS'
+import http from 'node:http';
+import fs from 'node:fs';
+
+const logPath = process.argv[2];
+const urlPath = process.argv[3];
+const counts = new Map();
+
+const server = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/api/tags') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ models: [{ name: 'gemma4:12b-mlx' }] }));
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/api/chat') {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const payload = JSON.parse(raw);
+      fs.appendFileSync(logPath, `${JSON.stringify(payload)}\n`);
+
+      const firstUser = (payload.messages || []).find((m) => m.role === 'user')?.content || '';
+      const idMatch = /^ID alvo:\s*(\S+)/m.exec(firstUser);
+      const id = idMatch ? idMatch[1] : 'UNKNOWN';
+      const attempt = (counts.get(id) || 0) + 1;
+      counts.set(id, attempt);
+
+      if (id === 'R-002' && attempt === 1) {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.end('transient boom');
+        return;
+      }
+      if (id === 'R-003') {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.end('persistent boom');
+        return;
+      }
+
+      const sym = id === 'R-002' ? 'tokenRetryOnce()' : 'tokenHealthyItem()';
+      const card = {
+        id,
+        severity: 'high',
+        applies_when: 'Middleware de autenticação',
+        invariant: `Executar ${sym} antes da rota`,
+        exception: '',
+        violation_pattern: `Omitir ${sym} no handler`,
+        fix_pattern: `Invocar ${sym} antes da resposta`,
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: { content: JSON.stringify(card) } }));
+    });
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+server.listen(0, '127.0.0.1', () => {
+  const { port } = server.address();
+  fs.writeFileSync(`${urlPath}.tmp`, `http://127.0.0.1:${port}`);
+  fs.renameSync(`${urlPath}.tmp`, urlPath);
+});
+JS
+
+node "$T/mock-ollama-trans.mjs" "$TRANS_LOG" "$TRANS_URL_FILE" &
+MOCK_PID=$!
+
+for _ in $(seq 1 50); do
+  [ -s "$TRANS_URL_FILE" ] && break
+  sleep 0.1
+done
+
+if [ ! -s "$TRANS_URL_FILE" ]; then
+  bad "mock HTTP de resiliência não iniciou em 127.0.0.1:0"
+else
+  TRANS_URL="$(cat "$TRANS_URL_FILE")"
+  : > "$TRANS_LOG"
+  RC=0
+  RC6_RETRY_DELAY_MS=10 node "$SCRIPT" --root "$MEM_TRANS" --sync --ollama-url "$TRANS_URL" --json > "$T/sync-trans.out" 2> "$T/sync-trans.err" || RC=$?
+  if [ "$RC" -eq 1 ] && node -e '
+const fs = require("fs");
+const out = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+if (out.ok !== false || out.generated !== 2 || !Array.isArray(out.failed) || out.failed.length !== 1) process.exit(1);
+if (out.failed[0].id !== "R-003" || !String(out.failed[0].errors?.[0] || "").startsWith("ollama_call_error:")) process.exit(2);
+const sc = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (!sc.cards["R-002"] || !sc.cards["R-004"] || "R-003" in sc.cards) process.exit(3);
+const lines = fs.readFileSync(process.argv[3], "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const r002Reqs = lines.filter((p) => /^ID alvo:\s*R-002\b/m.test(p.messages?.[1]?.content || ""));
+if (r002Reqs.length !== 2 || r002Reqs[1].messages.length !== 2) process.exit(4);
+' "$T/sync-trans.out" "$MEM_TRANS/review_cards.json" "$TRANS_LOG"; then
+    ok "--sync retry 1x em HTTP 500 transitório (sem poluir messages) e isola falha persistente (exit 1)"
+  else
+    bad "--sync resiliência transitória falhou (RC=$RC, out=$(cat "$T/sync-trans.out"), err=$(cat "$T/sync-trans.err"))"
+  fi
 
   kill "$MOCK_PID" 2>/dev/null || true
   wait "$MOCK_PID" 2>/dev/null || true

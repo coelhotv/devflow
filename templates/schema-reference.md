@@ -201,7 +201,7 @@ Optional normative distillation sidecar maintained by `scripts/review-cards.mjs`
 | Class | UTF-8 Max (Target) | Rendered Format |
 |---|---|---|
 | `R` / `AP` | `<= 450 B` (`420 B`) | `ID \| severity \| when: <applies_when> \| inv: <invariant> [(exc: <exception>)] \| bad: <violation_pattern> -> fix: <fix_pattern>` |
-| `ADR` | `<= 550 B` (`490 B`) | `ADR-NNN \| decision \| scope: <scope> \| decided: <decided> \| forbidden: <forbidden>` |
+| `ADR` | `<= 650 B` (`550 B`) | `ADR-NNN \| decision \| scope: <scope> \| decided: <decided> \| forbidden: <forbidden>` |
 | `CON` | `<= 1200 B` (`850 B`) | `CON-NNN \| contract \| surface: <surface> \| guarantees: <guarantees> \| breaking: <breaking>` |
 
 Details on deterministic guardrails, anti-churn source hashes, local Ollama setup, CLI exit codes, and `--apply-json` fallback live in [references/review-cards.md](../references/review-cards.md).
