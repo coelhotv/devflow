@@ -1,7 +1,7 @@
 # Runbook Operacional — Segurança em Repositórios Públicos no DEVFLOW
 
 > Carregado sob demanda. Não faz parte do bootstrap normal.
-> Aplicável a repositórios públicos (`PUBLIC`) operando `/devflow`, tanto standalone quanto em *split-repo* (ex.: `dosiq` público + `dosiq-moat` privado).
+> Aplicável a repositórios públicos (`PUBLIC`) operando `/devflow`, tanto standalone quanto em *split-repo* (ex.: `my-app` público + `my-app-vault` privado).
 
 ---
 
@@ -57,7 +57,7 @@ Use quando a falha já está em produção com impacto alto/crítico ou veio por
 2. Adicione/mantenha um `SECURITY.md` na raiz orientando pesquisadores a usar a aba **Security → Report a vulnerability** (nunca abrir Issue pública).
 
 ### Setup do `/devflow` em repositório público (`scripts/setup.sh`)
-- **Com repositório privado pareado (*split-repo*, ex.: `dosiq` + `dosiq-moat`):**
+- **Com repositório privado pareado (*split-repo*, ex.: `my-app` + `my-app-vault`):**
   ```bash
   bash scripts/setup.sh /caminho/repo-publico "meu-app" "stack" --private-vault /caminho/repo-privado
   ```
@@ -80,7 +80,7 @@ Use quando a falha já está em produção com impacto alto/crítico ou veio por
 - **Destino privado:**
   - Quando `.agent` é isolado (symlink para vault externo fora do worktree ou diretório local devidamente ignorado e não rastreado), o relatório vai para `.agent/reviews/pr-<N>.md`.
   - Caso contrário (caso residual sem isolamento), `ai-review.sh --post` desvia para `${TMPDIR:-/tmp}/rc6-reports/pr-<N>.md` (`0700`/`0600`) e redige `summary` no `journal`.
-- **Por que não abrir PR automático no vault privado para cada PR público:** o vault (`dosiq-moat`) não possui o diff de código nem ancoragem inline, e abrir um PR privado para cada PR público dobraria a cerimônia de merge. O histórico rotineiro fica em `.agent/reviews/pr-<N>.md`, e apenas `pre_existing` críticos/altos viram Advisory ou Issue privada.
+- **Por que não abrir PR automático no vault privado para cada PR público:** o vault (`my-app-vault`) não possui o diff de código nem ancoragem inline, e abrir um PR privado para cada PR público dobraria a cerimônia de merge. O histórico rotineiro fica em `.agent/reviews/pr-<N>.md`, e apenas `pre_existing` críticos/altos viram Advisory ou Issue privada.
 - **Estados de resolução (`INV-4` — *append-only* entre rodadas):**
   - `[ ] Pendente` — aguardando triagem/correção.
   - `[x] Aplicado` — corrigido no código (registrar `commit:` e `nota:`).
@@ -92,7 +92,7 @@ Use quando a falha já está em produção com impacto alto/crítico ou veio por
 | Tipo de `pre_existing` | Regra padrão | Exceção / Ação obrigatória |
 |---|---|---|
 | **Segurança — Crítico / Alto** | **NUNCA** no PR de feature; **STOP** público | Abrir *GitHub Security Advisory* + *Temporary Private Fork* (Cenário 3) e registrar ID do draft na `nota:`. |
-| **Segurança — Baixo / Médio** | **NUNCA** comentar no PR público nem abrir Issue pública | Registrar em backlog privado (`dosiq-moat`/vault) e executar Cenário 2 (*local-first + fast-merge* com redação defensiva); registrar referência privada na `nota:`. |
+| **Segurança — Baixo / Médio** | **NUNCA** comentar no PR público nem abrir Issue pública | Registrar em backlog privado (`my-app-vault`/vault) e executar Cenário 2 (*local-first + fast-merge* com redação defensiva); registrar referência privada na `nota:`. |
 | **Funcional — Crítico / Alto** *(ex.: cálculo crítico de domínio)* | Não bloqueia tecnicamente o merge, mas exige **alerta explícito ao operador** | Operador decide entre hotfix imediato ou follow-up rastreável; nunca descartar silenciosamente. |
 | **Funcional — Médio / Baixo** | **Adiar por padrão** (protege `git bisect`, escopo e rollback) | Correção no PR atual só é permitida se cumprir os **3 critérios juntos**: **(1)** mesmo arquivo/bloco já editado no PR; **(2)** fix cirúrgico de 1–5 linhas sem impacto arquitetural/performance (ex.: sem adicionar timers em itens de lista); **(3)** coberto pelos testes já rodados no PR. |
 
@@ -108,5 +108,5 @@ Em repositórios públicos monitorados por bots e scrapers, a descrição do pat
 |---|---|
 | Payload PoC ou URL de exploração (`//evil.com/x`, SQLi, JWT forjado) | "Valida origem relativa de redirecionamento" / "Restringe parse de parâmetros" |
 | Citar tabela/coluna/endpoint sensível sem necessidade ou bypass exato | "Reforça verificação de autorização no handler de perfil" |
-| Citar IDs/textos internos de regras ou ADRs privados do vault (`dosiq-moat`) | Descrever apenas a invariante técnica observável no código público |
+| Citar IDs/textos internos de regras ou ADRs privados do vault (`my-app-vault`) | Descrever apenas a invariante técnica observável no código público |
 | Passos de reprodução da falha no `CHANGELOG.md` ou título do PR | "Corrige validação de entrada no fluxo de autenticação" |

@@ -103,14 +103,25 @@ PY
 #   com diagnóstico                    => o finding pode estar certo => INCONCLUSIVE
 # Teto de custo (T010/FR-007): UM tsc por PROGRAMA por run, não um por finding.
 _reflect_program_for() {
-  case "$1" in
-    api/*)         printf 'api/tsconfig.json' ;;
-    server/*)      printf 'server/tsconfig.json' ;;
-    apps/mobile/*) printf 'apps/mobile/tsconfig.json' ;;
-    apps/web/*)    printf 'apps/web/tsconfig.json' ;;
-    packages/*)    printf 'tsconfig.strict.json' ;;
-    *)             printf '' ;;
-  esac
+  local rel="$1" dir root="${RC6_REPO_ROOT:-.}"
+  dir="$(dirname "$rel")"
+  while true; do
+    if [ "$dir" = "." ] || [ "$dir" = "/" ]; then
+      if [ -f "$root/tsconfig.strict.json" ]; then
+        printf 'tsconfig.strict.json'
+      elif [ -f "$root/tsconfig.json" ]; then
+        printf 'tsconfig.json'
+      else
+        printf ''
+      fi
+      return 0
+    fi
+    if [ -f "$root/$dir/tsconfig.json" ]; then
+      printf '%s/tsconfig.json' "$dir"
+      return 0
+    fi
+    dir="$(dirname "$dir")"
+  done
 }
 
 verify_compile() {

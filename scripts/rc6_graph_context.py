@@ -42,52 +42,59 @@ HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b")
 SPAN_RE = re.compile(r"^L(\d+)-L(\d+)$")
 
-DOSIQ_MOBILE_ALIASES = {
-    "@shared": "apps/mobile/src/shared",
-    "@features": "apps/mobile/src/features",
-    "@utils": "apps/mobile/src/utils",
-    "@schemas": "apps/mobile/src/schemas",
-    "@adherence": "apps/mobile/src/features/adherence",
-    "@medications": "apps/mobile/src/features/medications",
-    "@protocols": "apps/mobile/src/features/protocols",
-    "@stock": "apps/mobile/src/features/stock",
-    "@dashboard": "apps/mobile/src/features/dashboard",
-    "@navigation": "apps/mobile/src/navigation",
-    "@platform": "apps/mobile/src/platform",
-    "@profile": "apps/mobile/src/features/profile",
-    "@notifications": "apps/mobile/src/features/notifications",
-    "@treatments": "apps/mobile/src/features/treatments",
-    "@dose": "apps/mobile/src/features/dose",
-    "@history": "apps/mobile/src/features/history",
-    "@measures": "apps/mobile/src/features/measures",
-    "@": "apps/mobile/src",
-}
+# Dynamic alias discovery replaces project-specific tables. Projects may define
+# optional overrides in `.agent/graph-aliases.json`:
+#   {"packages": {"@scope/pkg": "packages/pkg/src"}, "scopes": {"apps/web/": {"@": "apps/web/src"}}}
+_GRAPH_ALIASES_CACHE: dict[str, tuple[dict[str, str], dict[str, dict[str, str]]]] = {}
 
-DOSIQ_WEB_ALIASES = {
-    "@features": "apps/web/src/features",
-    "@shared": "apps/web/src/shared",
-    "@services": "apps/web/src/services",
-    "@dashboard": "apps/web/src/features/dashboard",
-    "@medications": "apps/web/src/features/medications",
-    "@protocols": "apps/web/src/features/protocols",
-    "@stock": "apps/web/src/features/stock",
-    "@adherence": "apps/web/src/features/adherence",
-    "@calendar": "apps/web/src/features/calendar",
-    "@emergency": "apps/web/src/features/emergency",
-    "@prescriptions": "apps/web/src/features/prescriptions",
-    "@settings": "apps/web/src/views/settings",
-    "@schemas": "apps/web/src/schemas",
-    "@utils": "apps/web/src/utils",
-    "@": "apps/web/src",
-}
 
-PACKAGE_ALIASES = {
-    "@dosiq/core": "packages/core/src",
-    "@dosiq/shared-data": "packages/shared-data/src",
-    "@dosiq/storage": "packages/storage/src",
-    "@dosiq/design-tokens": "packages/design-tokens/src",
-    "@dosiq/config": "packages/config/src",
-}
+def _load_graph_aliases_file(repo_root: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    cached = _GRAPH_ALIASES_CACHE.get(repo_root)
+    if cached is not None:
+        return cached
+    pkgs: dict[str, str] = {}
+    scopes: dict[str, dict[str, str]] = {}
+    cfg_path = os.path.join(repo_root, ".agent", "graph-aliases.json")
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                raw_pkgs = data.get("packages") or {}
+                if isinstance(raw_pkgs, dict):
+                    pkgs = {str(k): str(v) for k, v in raw_pkgs.items()}
+                raw_scopes = data.get("scopes") or {}
+                if isinstance(raw_scopes, dict):
+                    for sp, smap in raw_scopes.items():
+                        if isinstance(smap, dict):
+                            scopes[str(sp)] = {str(k): str(v) for k, v in smap.items()}
+        except (OSError, ValueError):
+            pass
+    # Auto-discover workspace packages from packages/*/package.json and libs/*/package.json
+    for parent in ("packages", "libs"):
+        pdir = os.path.join(repo_root, parent)
+        if not os.path.isdir(pdir):
+            continue
+        try:
+            entries = sorted(os.listdir(pdir))
+        except OSError:
+            continue
+        for name in entries:
+            pkg_json = os.path.join(pdir, name, "package.json")
+            if not os.path.isfile(pkg_json):
+                continue
+            try:
+                with open(pkg_json, encoding="utf-8") as fh:
+                    meta = json.load(fh)
+                pkg_name = meta.get("name")
+                if isinstance(pkg_name, str) and pkg_name and pkg_name not in pkgs:
+                    src_dir = f"{parent}/{name}/src"
+                    pkgs[pkg_name] = src_dir if os.path.isdir(os.path.join(repo_root, src_dir)) else f"{parent}/{name}"
+            except (OSError, ValueError):
+                continue
+    res = (pkgs, scopes)
+    _GRAPH_ALIASES_CACHE[repo_root] = res
+    return res
 
 
 def is_test_path(path: str) -> bool:
@@ -160,18 +167,24 @@ def _probe_file(repo_root: str, cand: str) -> str | None:
 
 
 def _load_tsconfig_aliases(repo_root: str, importer_path: str) -> dict[str, str]:
-    aliases: dict[str, str] = dict(PACKAGE_ALIASES)
-    if importer_path.startswith("apps/mobile/"):
-        aliases.update(DOSIQ_MOBILE_ALIASES)
-    elif importer_path.startswith("apps/web/"):
-        aliases.update(DOSIQ_WEB_ALIASES)
-    elif os.path.isdir(os.path.join(repo_root, "src")):
-        aliases["@"] = "src"
+    pkgs, scopes = _load_graph_aliases_file(repo_root)
+    aliases: dict[str, str] = dict(pkgs)
+    for prefix, smap in scopes.items():
+        if importer_path.startswith(prefix):
+            aliases.update(smap)
+    if "@" not in aliases:
+        parts_init = importer_path.split("/")
+        if len(parts_init) >= 2 and parts_init[0] in ("apps", "packages", "libs"):
+            ws_src = f"{parts_init[0]}/{parts_init[1]}/src"
+            if os.path.isdir(os.path.join(repo_root, ws_src)):
+                aliases["@"] = ws_src
+        elif os.path.isdir(os.path.join(repo_root, "src")):
+            aliases["@"] = "src"
 
     # Supplement from nearest tsconfig.json if present
     parts = importer_path.split("/")
     prefixes = []
-    if len(parts) >= 2 and parts[0] in ("apps", "packages"):
+    if len(parts) >= 2 and parts[0] in ("apps", "packages", "libs"):
         prefixes.append("/".join(parts[:2]))
     prefixes.append("")
     for pref in prefixes:

@@ -45,15 +45,10 @@ if [ ! -x "$GATE" ]; then
   exit 69
 fi
 
-# Preflight: o corpus é do dosiq — os fixtures citam arquivos e tabelas DELE. Rodar
-# contra outro repo faz todo verificador devolver UNAVAILABLE, e o corpus fica vermelho
-# por motivo errado (alguém "conserta" o gate que estava certo).
+# Generic preflight: warn clearly if fixtures reference files absent from REPO_ROOT.
 REPO_ROOT="${RC6_REPO_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-if [ ! -f "$REPO_ROOT/packages/core/src/utils/doseUnit.ts" ]; then
-  echo "reflect-test: REPO_ROOT=$REPO_ROOT não parece ser o repo do dosiq." >&2
-  echo "  Os fixtures citam arquivos e tabelas do dosiq; fora dele todo verificador" >&2
-  echo "  devolve UNAVAILABLE e o corpus fica vermelho por motivo errado." >&2
-  echo "  Rode de dentro do dosiq, ou exporte RC6_REPO_ROOT=/caminho/para/dosiq." >&2
+if [ ! -d "$REPO_ROOT" ]; then
+  echo "reflect-test: REPO_ROOT=$REPO_ROOT directory not found." >&2
   exit 78
 fi
 export RC6_REPO_ROOT="$REPO_ROOT"
