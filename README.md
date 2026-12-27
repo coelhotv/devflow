@@ -3,8 +3,6 @@
 > **The filesystem is the orchestrator.**
 >
 > **Status: v3.9.1 — Review Cards (R/AP/CON/ADR) via local Ollama, public-repo security, polyglot RC6 (v3.8.0), executive summary & test-quality audit, two-door skill evolution, cold second opinion, Proof Obligations, spec-first workflow, Markdown memory.**
->
-> The v2.4–v3.0 mutations are **pilots**: their falsification clocks only start in a consumer project whose ledger is committed (see `DEVFLOW-META.md`). No pilot has a verdict yet.
 
 DEVFLOW is a skill for autonomous AI agents working on long-term software projects. It provides persistent memory, goal alignment, numbered feature specs, durable task plans, contract-aware coding, and continuous learning without requiring a central orchestrator.
 
@@ -19,7 +17,7 @@ Each session reads project state from files, acts, and records outcomes back to 
 | Concept | What it means |
 |---------|--------------|
 | **Assess → Execute → Record** | Every session follows this loop. Record is mandatory; a session that skips it consumed knowledge without contributing. |
-| **Spec-first delivery** | New feature work can start with `/devflow specifying`, producing `plans/specs/NNN-feature-name/spec.md` before technical planning. |
+| **Spec-first delivery** | New feature work can start with `/devflow-spec`, producing `plans/specs/NNN-feature-name/spec.md` before technical planning. |
 | **Goal-shaped / Proof Obligations** | Every acceptance criterion (Tier 1+) carries a `po` block making it verifiable-by-transcript (`proof`/`expect`/`guard`). C4 closes each PO by pasting evidence; RC5 audits demonstrated-vs-affirmed. Stops weak/cheap models from declaring "done" prematurely. Provider-agnostic distillation of the `/goal` concept. |
 | **Index-first memory** | Rules, ADRs, contracts, anti-patterns, and knowledge are stored as Markdown by category. Index files provide fast lookup; detail files load on demand. |
 | **Constitution-aware bootstrap** | If `.agent/constitution.md` exists, DEVFLOW loads it before memory indexes and treats conflicts as critical. |
@@ -60,27 +58,31 @@ plans/specs/NNN-feature-name/
 
 ## Invocation
 
-DEVFLOW modes:
+DEVFLOW is dispatched via 8 operator-invoked skills:
 
 ```text
-/devflow specifying "describe user-facing need"
-/devflow planning "design implementation for current spec"
-/devflow coding "implement current plan"
-/devflow reviewing "PR #42"
-/devflow distill
-/devflow status
-/devflow status --health
+/devflow                                          # Bootstrap, HARD STOP, memory, POs, locking
+/devflow-ideation "describe vague premise"        # Ideation (I0–I5)
+/devflow-spec "describe user-facing need"         # Specifying (S0–S6)
+/devflow-ceremony <ceo|design|eng|devex|sec|auto> # Ceremony refinement (RC1–RC4, RC-SEC, RC-AUTO)
+/devflow-plan "design implementation for spec"    # Planning (P0–P4)
+/devflow-code "implement current slice"           # Coding (C0–C5) + inline C4.5 pre-push RC5
+/devflow-review "PR #42"                          # Reviewing (R0–R5, RC5/RC6 cold review)
+/devflow-distill                                  # Distillation (D0–D6)
 ```
 
 Mode control is strict:
 
 - Bootstrap -> STOP
-- Specifying -> STOP
-- Planning -> STOP
-- Coding C2 -> STOP
-- Coding C5 -> STOP
-- Reviewing -> STOP
-- Distillation -> STOP
+- Ideation (I3) -> STOP
+- Specifying (S6) -> STOP
+- Ceremony (RC1–RC4) -> STOP
+- Planning (P4) -> STOP
+- Coding (C2 & C5) -> STOP
+- Reviewing R1+RC5 (ASK) -> STOP
+- Reviewing RC6 -> STOP
+- Reviewing (R5) -> STOP
+- Distillation (D5) -> STOP
 
 If your project uses `/deliver-sprint`, DEVFLOW wraps it:
 
@@ -91,7 +93,7 @@ If your project uses `/deliver-sprint`, DEVFLOW wraps it:
 If your project uses `/check-review`, run it first, then sync findings with DEVFLOW:
 
 - `/check-review` -> technical code review
-- `/devflow reviewing` -> memory sync, rule lifecycle, new AP proposals
+- `/devflow-review` -> memory sync, rule lifecycle, new AP proposals
 
 ---
 
@@ -99,20 +101,37 @@ If your project uses `/check-review`, run it first, then sync findings with DEVF
 
 ```text
 devflow/
-  SKILL.md                         ← canonical skill definition
+  SKILL.md                         ← canonical skill definition (core /devflow)
   DEVFLOW.md                       ← symlink to SKILL.md
   README.md                        ← this file
-  CLAUDE.md                        ← repository-local instructions
+  CHANGELOG.md                     ← release history
+  LICENSE                          ← MIT license
   DEVFLOW-META.md                  ← meta-evolution protocol
 
+  agents/
+    openai.yaml                    ← OpenAI/Codex agent manifest
+
   references/
-    DEVFLOW-REFERENCE.md           ← file map, genes, state machine
+    DEVFLOW-REFERENCE.md           ← file map, locking protocol, response format, genes, state machine
+    tier2-slicing.md               ← Tier 2 slicing & umbrella spec protocol
+    proof-obligations.md           ← full PO grammar, evidence_class, [!] & regulated fields
+    c1-preflight.md                ← C1 pre-code checks (branch sync, write/read path, runners)
+    c15-reality-check.md           ← C1.5 Tier 2 reality check & failure-mode catalog
+    platform-smoke.md              ← device-matrix smoke, pre-flight, file-by-file DoD
+    c5-memory-protocol.md          ← C5 memory recording, friction ledger, reconciliation, handoff
+    rc5-checklist.md               ← shared RC5 checklist (devflow-code C4.5 & devflow-review R1)
+    rc6-protocol.md                ← RC6 independent AI review protocol & polyglot globs
+    optional-adapters.md           ← built-in generic scripts vs. optional project-local adapters
     review-cards.md                ← Review Cards contract, Ollama setup & D5.5 sync
-    *.md                           ← additional reference material
+    public-repo-security-ops.md    ← public-repo RC6/reflect-gate security ops
+    combined-workflow-guide.md     ← combined DEVFLOW + wrapper workflow guide
+    lang-cards/                    ← polyglot language review cards
 
   plans/
     EXEC_SPEC_DEVFLOW_UPGRADE_PLAN.md
-    EXEC_SPEC_DOSIQ_PLAN_MIGRATION_TO_DEVFLOW_V18.md
+    *.md / specs/                  ← upgrade plans and numbered specs
+
+  fixtures/                        ← corpus and evaluation fixtures
 
   templates/
     README.md
@@ -126,19 +145,27 @@ devflow/
       CONTRACT_TEMPLATE.md
       KNOWLEDGE_TEMPLATE.md
 
-  skills/                          ← the skill split into 7 operator-invoked modes
-    devflow-spec/ devflow-plan/ devflow-code/ devflow-ceremony/
-    devflow-distill/ devflow-ideation/ ...  (install: scripts/install-skills.sh)
+  skills/                          ← 7 operator-invoked mode skills complementing root SKILL.md (8 total)
+    devflow-ideation/
+    devflow-spec/
+    devflow-ceremony/
+    devflow-plan/
+    devflow-code/
+    devflow-review/
+    devflow-distill/               (install: scripts/install-skills.sh)
 
   scripts/
     setup.sh                       ← consumer-project installer (idempotent, v3.0)
+    install-skills.sh              ← installs root SKILL.md and the 7 mode skills
     ai-review.sh                   ← RC6 independent review (agy/claude, chunked)
     second-opinion.sh              ← cold second opinion on spec/plan/analysis
+    rank_chunks.py                 ← risk-based chunk ranking for adaptive effort
     rc6_graph_context.py           ← B1 graph packing, B2 callees, B3 line nums, B4 CON/ADR
     review-cards.mjs               ← Review Cards lifecycle via local Ollama (R/AP/CON/ADR)
     eval-rc6-corpus.py             ← offline C7 corpus evaluator
     skill-comply.sh                ← measures whether a skill step is followed
     mode-gate.sh / reflect-gate.sh ← mechanical gates (no LLM)
+    reflect-test.sh                ← reflection gate test harness
     lib/engine-core.sh             ← shared engine layer (@core, versioned contract)
 
   tests/                           ← offline suites (fake agy/claude, no LLM calls)
@@ -191,7 +218,7 @@ plans/
       spec.md                      ← WHAT/WHY, user stories, FRs, SCs
       plan.md                      ← technical plan and clarifications
       tasks.md                     ← durable task list mirrored into TodoWrite
-      analysis.md                  ← C1.5 artifact coverage analysis
+      analysis-<slice>.md          ← C1.5 artifact coverage analysis (root analysis.md is a Planning skeleton)
       checklists/
         requirements.md            ← requirements quality checklist
       contracts/
@@ -214,7 +241,7 @@ Since `@core` 1.2.0 (spec 003, after dosiq#835 reported full coverage while 3 of
 - **Transient engine errors are retried, others are not.** Errors are classified `transient | timeout | quota | fatal` from each attempt's error text (including a failure envelope returned with exit 0). Only `transient` is retried (backoff, then a fallback model, then one re-queue at the end), all under one time budget per run.
 - **Turn-1 truncation guard & Pass B hardening (`@core` 1.3.0):** `unwrap_structured` logs `thinking=` / `turns=` and flags Turn-1 `agy` context saturation (`~79.6K` tokens) without false-positiving on multi-turn `high` effort (`cache_read` check when `num_turns >= 2`), marking `coverage.truncated_chunks` + `partial: true`. `ai-review.sh` places `DIFF` before `FULL FILES`, defaults `RC6_MAX_CHUNKS=8`, escalates Pass B `agy` fallback to `gemini-4-neon-high` (`10m`), and exposes `coverage.selector` / `selector=FAILED` on selector errors or fail-safe degradation.
 - **Per-chunk context & graph assembly (`A1/A2/A5`, `B1–B4`):** `select-rules.mjs` and `DETAIL_FILES` run per chunk (`RC6_CHUNK_SCOPE=1`, `--related-paths`, `--format card`), `rc6_graph_context.py` packs coupled files by import graph (`B1`), slices unchanged external callees (`B2`), annotates `RIGHT`-side diff line numbers (`B3`), and injects touched `CON-NNN`/`ADR-NNN` entries (`B4`), all bounded under `RC6_CTX_TOTAL_MAX` (`150 KB`).
-- **Adaptive effort, symmetric quota fallback & standardized language (`C2`, `RC6_ENGINE_AGY=0`, `RC6_LANG`):** `rank_chunks.py` routes `HOT` chunks to `gemini-4-neon-high` (`10m`) and `COLD` Pass B fallback chunks to `neon-medium`. `RC6_ENGINE_AGY=0` runs Pass A (Tier 1 & 2) on `claude` (`RC6_CLAUDE_MODEL`, default `sonnet`). `RC6_LANG` (default `pt-BR`) standardizes output prose while keeping JSON keys, `severity`, `file`, and `snippet` verbatim.
+- **Adaptive effort, symmetric quota fallback & standardized language (`C2`, `RC6_ENGINE_AGY=0`, `RC6_LANG`):** `rank_chunks.py` routes `HOT` chunks to `gemini-4-neon-high` (`10m`) and `COLD` Pass B fallback chunks to `neon-medium`. `RC6_ENGINE_AGY=0` runs Pass A (Tier 1 & 2) on `claude` (`RC6_CLAUDE_MODEL`, default `sonnet`). `RC6_LANG` (default `en`) standardizes output prose while keeping JSON keys, `severity`, `file`, and `snippet` verbatim.
 - **Deterministic reflection & cold second opinion (`C4`, `C6`):** `reflect-gate.sh` adds diff-backed `comment_only` refutation (preserving prompt-injection exceptions), non-refuting `rule_id_warning`, and `corroborated_by_tool` (`tsc`/`eslint`). `second-opinion.sh` adds bounded `CLAUDE.md` + cited `CON/ADR` grounding (`<=150 KB`), `--tier2` (`gemini-4-neon-high`, `10m`), `"truncated"` telemetry, and `RC6_LANG`.
 - **Product-executive summary, test-quality audit & tie-breaker (`v3.5.0`):** `ai-review.sh` adds optional `executive_summary` (`user_impact`, `product_risk`, `verdict`, `manual_qa`, Pass B precedence) rendered at the top of the PR, Extension #9 (`Test Quality Audit` comparing prod + test diffs together), mechanical `test_coverage_alert` (0 LLM when critical paths change without tests), and optional `RC6_SPEC_FILE` (Pass B only, `<=3000B`). `devflow-code` enforces verifiable-proof tie-breaking before dismissing `CRITICAL`/`HIGH` findings.
 - **Public-repo security (`spec 004`):** `ai-review.sh --post` queries repo visibility (`gh api repos/:owner/:repo --jq .visibility`) and enters *fail-closed* **`receipt`** mode on `PUBLIC` or unknown visibility (posting only coverage + `Introduced` counts, zero inline comments and zero LLM prose), saving the full append-only report in `.agent/reviews/pr-<N>.md` (or `$TMPDIR/rc6-reports/` `0700`/`0600` when `.agent` is not isolated). `reflect-gate.sh` uses `limit=0`, static `.env.local` parsing, `curl -K` (`0600`) + `--max-redirs 0`, and never persists raw HTTP bodies; `PR` is strictly numeric and `/tmp` artifacts use atomic `0600` anti-symlink writes. See [references/public-repo-security-ops.md](references/public-repo-security-ops.md).
@@ -227,6 +254,9 @@ Since `@core` 1.2.0 (spec 003, after dosiq#835 reported full coverage while 3 of
 | `RC6_AGY_PASSB_MODEL` | `gemini-4-neon-high` | `agy` model for Pass B fallback; empty reuses `RC6_AGY_MODEL`. |
 | `RC6_AGY_PASSB_TIMEOUT` | `${RC6_AGY_TIMEOUT:-10m}` | Per-chunk `--print-timeout` during Pass B `agy` fallback. |
 | `RC6_MAX_CHUNKS` | `8` | Maximum chunks sent per pass before risk ranking drops excess chunks. |
+| `RC6_CTX_BUDGET` | `150000` | Byte budget for full-file attachments per prompt. |
+| `RC6_CTX_TOTAL_MAX` | `150000` | Total per-chunk context byte ceiling (triggers auto pack-filtering above threshold). |
+| `RC6_POLYGLOT` | `1` | `1` enables polyglot code globs (`.sql`, `.sh`, `.py`, `.swift`, `.kt`, `.kts`, workflows); `0` limits to JS/TS. |
 | `RC6_AGY_TRUNC_TOKENS` | `78000` | Turn-1 `agy` truncation warning threshold (`<=0` disables). |
 | `RC6_RETRIES` | `2` | Extra attempts per call. `0` also disables the second round (pre-003 behavior). |
 | `RC6_BACKOFF` | `30 90` | Seconds before extra attempt N (last value repeats); `RC6_JITTER=1` adds up to +⅓. |
@@ -237,7 +267,7 @@ Since `@core` 1.2.0 (spec 003, after dosiq#835 reported full coverage while 3 of
 | `RC6_ENGINE_CLAUDE` | `1` | `0` keeps RC6 off claude (quota guard). |
 | `RC6_ENGINE_AGY` | `1` | `0` disables `agy` and runs Pass A (Tier 1 & 2) on `claude` (quota guard). |
 | `RC6_CLAUDE_MODEL` | `sonnet` | Overrides `--model` on `claude` calls (`sonnet`, `opus`, etc.). |
-| `RC6_LANG` | `pt-BR` | Standardizes prose fields (`summary`, `issue`, `causation`/`suggestion`, `fix`) while preserving keys, `file`, and `snippet`/`quote`. |
+| `RC6_LANG` | `en` | Standardizes prose fields (`summary`, `issue`, `causation`/`suggestion`, `fix`) while preserving keys, `file`, and `snippet`/`quote` (set `pt-BR` to override). |
 | `RC6_CHUNK_SCOPE` | `1` | `1` (`A1`) runs `select-rules.mjs` and `DETAIL_FILES` per chunk with local dedupe; `0` restores global scope. |
 | `RC6_SELECTOR_FORMAT` | `card` | Emits `--format card` (`Review Cards <=450 B`, automatic fallback to full `.md`); set `full` for full text. |
 | `RC6_SELECTOR_RELATED` | `1` | Passes 1-hop `chunk_i.related` neighbors via `--related-paths` to `select-rules.mjs` (`A5`). |
@@ -252,6 +282,9 @@ Since `@core` 1.2.0 (spec 003, after dosiq#835 reported full coverage while 3 of
 | `RC6_PRIVATE_REPORT_DIR` | *(auto)* | Explicit directory for private append-only `pr-<N>.md` reports (overrides `.agent/reviews/` / `$TMPDIR/rc6-reports/`). |
 | `RC6_CARDS_MODEL` | `gemma4:12b-mlx` | Local Ollama model used by `scripts/review-cards.mjs --sync`. |
 | `RC6_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama base URL used by `scripts/review-cards.mjs`. |
+| `RC6_ENGINE` / `RC6_PASSA_ENGINE` / `RC6_PASSB_ENGINE` | *(auto)* | Override provider selection (`agy`, `claude`, `codex`, `gemini`, `openai`). |
+| `RC6_CODEX_MODEL` / `RC6_GEMINI_MODEL` | *(CLI default)* | Optional `--model` override for `codex` / `gemini` CLI providers. |
+| `RC6_LLM_BASE_URL` / `RC6_LLM_MODEL` / `RC6_LLM_API_KEY` | *(unset)* | OpenAI-compatible HTTP endpoint (OpenAI, Ollama `/v1`, OpenRouter, vLLM) for the `openai` provider. |
 
 ---
 
@@ -259,12 +292,14 @@ Since `@core` 1.2.0 (spec 003, after dosiq#835 reported full coverage while 3 of
 
 | Mode | Command | Purpose |
 |------|---------|---------|
-| Specifying | `/devflow specifying "goal"` | Create numbered `plans/specs/NNN-feature-name/spec.md` focused on WHAT/WHY |
-| Planning | `/devflow planning "goal"` | Clarify requirements, create plan/tasks, check ADR needs |
-| Coding | `/devflow coding "task"` | Analyze artifacts, pass contract gateway, implement with memory constraints |
-| Reviewing | `/devflow reviewing "PR #N"` | Analyze changes against rules/contracts/ADRs and sync memory |
-| Distillation | `/devflow distill` | Compress journal, lifecycle review, reconcile indexes/counters |
-| Status | `/devflow status` | Current state dashboard |
+| Core / Bootstrap | `/devflow` | Bootstrap, HARD STOP, memory protocol, POs, locking |
+| Ideation | `/devflow-ideation "goal"` | Validate demand, status quo, and smallest testable version (I0–I5) before specifying |
+| Specifying | `/devflow-spec "goal"` | Create numbered `plans/specs/NNN-feature-name/spec.md` focused on WHAT/WHY (S0–S6) |
+| Ceremony | `/devflow-ceremony <ceo\|design\|eng\|devex\|sec\|auto>` | Refine spec/plan before coding across CEO, design, eng, DevEx, and security lenses (RC1–RC4) |
+| Planning | `/devflow-plan "goal"` | Clarify requirements, create `plan.md`/`tasks.md`, check ADR needs (P0–P4) |
+| Coding | `/devflow-code "task"` | Analyze artifacts (`C1.5`), pass contract gateway (`C2`), implement (`C3–C4`), inline pre-push RC5 (`C4.5`), record memory (`C5`) |
+| Reviewing | `/devflow-review "PR #N"` | Formal PR review (`R0–R5`), shared RC5 checklist, cold RC6 independent review, memory sync |
+| Distillation | `/devflow-distill` | Compress journal, lifecycle review, reconcile indexes/counters, sync Review Cards (`D0–D6`) |
 
 ---
 

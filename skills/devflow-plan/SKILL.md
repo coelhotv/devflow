@@ -1,18 +1,17 @@
 ---
 name: devflow-plan
 description: >-
-  Desenha a solução antes de codar: análise de escopo, clarificação formal de requisitos, checagem de ADR, plan.md e tasks.md com PO ligada a cada tarefa. Invocada pelo operador (`/devflow-plan`). Não auto-invocar: escolher o modo é do operador, não do agente (R-065).
+  Designs the solution before coding: scope analysis, formal requirement clarification, ADR check, plan.md and tasks.md with POs linked to each task. Invoked by the operator (`/devflow-plan`). Do not self-invoke: choosing the mode belongs to the operator, not the agent (R-065).
 compatibility: Designed for Claude Code (or similar products)
 ---
 
-# Modo Planning do DEVFLOW (P0–P4)
+# DEVFLOW Planning Mode (P0–P4)
 
-> ⚠️ **Ordem obrigatória.** Se você não leu o `.agent/state.json` nesta sessão, **invoque `/devflow` primeiro** — o núcleo carrega o bootstrap, o HARD STOP e a R-065. Esta skill é um modo do DEVFLOW, não um processo autônomo: ela **lê e escreve o `state.json`**, que é a única transição válida entre modos (contexto herdado não conta).
+> ⚠️ **Mandatory order.** If you have not read `.agent/state.json` in this session, **invoke `/devflow` first** — the core loads bootstrap, HARD STOP, and R-065. This skill is a DEVFLOW mode, not an autonomous process: it **reads and writes `state.json`**, which is the only valid transition between modes (inherited context does not count).
 
-> Referências e scripts vivem na raiz do repositório da skill `devflow`:
-> `~/SKILLS/devflow/references/` e `~/SKILLS/devflow/scripts/`.
+> References and scripts live at the root of the `devflow` skill repository:
+> `<devflow-root>/references/` and `<devflow-root>/scripts/` (`<devflow-root>` = directory where the `devflow` skill is installed).
 
-<!-- devflow-split:plan:begin -->
 ## Mode: Planning
 
 **Purpose:** Understand scope, design solution, create specs and ADRs.
@@ -90,32 +89,31 @@ For any significant architectural decision in scope:
   IF ADR exists with status "proposed" → flag for human review before implementation
 ```
 
-### P2.5 — Pattern Grounding (Tier 2 apenas)
+### P2.5 — Pattern Grounding (Tier 2 only)
 ```
-Antes de escrever o plano, ancore-o nas convenções QUE JÁ EXISTEM no repositório. O modo de falha
-que isto evita: o plano introduz um utilitário novo ao lado de um equivalente que já existe, e
-nenhum gate reclama porque o código novo está correto — só está duplicado e divergente.
+Before writing the plan, ground it in the conventions THAT ALREADY EXIST in the repository. The failure mode
+this prevents: the plan introduces a new utility next to an existing equivalent, and
+no gate complains because the new code is correct — it is just duplicated and divergent.
 
-Preencha a tabela. Cada célula traz um `file:line` REAL, obtido com grep/find/Read nesta sessão —
-nunca de memória — ou a string literal `NENHUM PADRÃO EXISTENTE`. Célula vazia BLOQUEIA o P3.
+Fill out the table. Every cell contains a REAL `file:line`, obtained with grep/find/Read in this session —
+never from memory — or the literal string `NO EXISTING PATTERN`. An empty cell BLOCKS P3.
 
-| Dimensão        | Padrão vigente | Evidência (file:line) |
-|-----------------|----------------|-----------------------|
-| Naming          |                |                       |
-| Error handling  |                |                       |
-| Data access     |                |                       |
-| Tests           |                |                       |
+| Dimension       | Current pattern | Evidence (file:line) |
+|-----------------|-----------------|----------------------|
+| Naming          |                 |                      |
+| Error handling  |                 |                      |
+| Data access     |                 |                      |
+| Tests           |                 |                      |
 
-REGRAS:
-  - PROIBIDO inventar convenção. Se o grep não achou, a célula é `NENHUM PADRÃO EXISTENTE` — e isso
-    é um achado legítimo, não uma falha sua.
-  - PROIBIDO introduzir utilitário/helper novo quando a linha correspondente aponta um padrão
-    existente. Quer divergir? Então é decisão arquitetural: volta ao P2 e vira ADR.
-  - `NENHUM PADRÃO EXISTENTE` em Data access ou Error handling num repo maduro é SUSPEITO — quase
-    sempre significa que a busca foi rasa. Varie os termos uma vez antes de aceitar.
-  - Tier 1 NÃO preenche esta tabela: herda a ancoragem pelo campo `Mirror:` de cada task (P3).
-  - PROIBIDO apontar evidência de padrão vigente em diretórios declarados feature-frozen / em manutenção no CLAUDE.md/AGENTS.md do projeto.
-  [PILOTO 2026-09 · origin: proactive · remoção: ver DEVFLOW-META.md, MP-004]
+RULES:
+  - FORBIDDEN to invent a convention. If grep found nothing, the cell is `NO EXISTING PATTERN` — and that
+    is a legitimate finding, not a failure on your part.
+  - FORBIDDEN to introduce a new utility/helper when the corresponding row points to an existing
+    pattern. Want to diverge? Then it is an architectural decision: go back to P2 and make it an ADR.
+  - `NO EXISTING PATTERN` in Data access or Error handling in a mature repo is SUSPICIOUS — almost
+    always means the search was too shallow. Vary the search terms once before accepting.
+  - Tier 1 does NOT fill out this table: it inherits grounding via each task's `Mirror:` field (P3).
+  - FORBIDDEN to cite evidence of a current pattern in directories declared feature-frozen / under maintenance in the project's CLAUDE.md/AGENTS.md.
 ```
 
 ### P3 — Spec Creation (tier-aware)
@@ -150,20 +148,19 @@ Each task MUST:
   - Link the PO(s) it closes via `[PO-N]` (Tier 1+). A task with no linked PO has no
     end criterion — it is undone work. Plan the ORDER in which POs are demonstrated:
     which POs are checkpoints and when.
-  - Declarar os três campos de ancoragem, um por linha, logo abaixo do título da task:
-      * **Target**: `path/do/arquivo` (`[NEW]` | `[MODIFY]` | `[DELETE]`) — o arquivo que DEFINE o
-        símbolo, nunca um chamador (mesma regra do C1). Vários alvos ⇒ várias linhas Target.
-      * **Mirror**: `file:line` do exemplar a imitar, ou `NENHUM` — o que ancora a task no padrão
-        real do repo (é como o Tier 1 herda o P2.5 sem preencher a tabela). PROIBIDO apontar
-        Mirror: para diretórios declarados feature-frozen / em manutenção no CLAUDE.md/AGENTS.md do projeto.
-      * **Validate**: UM comando isolado, executável, que prova ESTA task — resolvido no C1
-        (runners), nunca chutado. É o comando que o C3 roda após cada arquivo.
-    `Validate` é por-task; `guard:` continua sendo do bloco `po` e fecha no C4. Não confunda:
-    `Validate` responde "este arquivo ficou de pé?", `guard:` responde "nada regrediu?".
-    ⚠️ Se o `Validate` de toda task for IGUAL ao gate global do C4, a granularidade não existe —
-    isso é o sinal de falsificação deste campo, não um detalhe de estilo.
-    Task de C5 (registro/memória) pode declarar `Validate: NONE (ausente)` — é honesto e visível.
-    [PILOTO 2026-09 · origin: proactive · remoção: ver DEVFLOW-META.md, MP-004]
+  - Declare the three grounding fields, one per line, right below the task title:
+      * **Target**: `path/to/file` (`[NEW]` | `[MODIFY]` | `[DELETE]`) — the file that DEFINES the
+        symbol, never a caller (same rule as C1). Multiple targets ⇒ multiple Target lines.
+      * **Mirror**: `file:line` of the exemplar to imitate, or `NONE` — what grounds the task in the
+        repo's real pattern (this is how Tier 1 inherits P2.5 without filling the table). FORBIDDEN to point
+        Mirror: to directories declared feature-frozen / under maintenance in the project's CLAUDE.md/AGENTS.md.
+      * **Validate**: ONE isolated, executable command that proves THIS task — resolved in C1
+        (runners), never guessed. This is the command C3 runs after each file.
+    `Validate` is per-task; `guard:` remains part of the `po` block and closes at C4. Do not confuse them:
+    `Validate` answers "did this file hold up?", `guard:` answers "did anything regress?".
+    ⚠️ If every task's `Validate` is IDENTICAL to the global C4 gate, granularity does not exist —
+    that is the signal this field is being falsified, not a style detail.
+    A C5 task (record/memory) may declare `Validate: NONE (absent)` — honest and visible.
   - Cover every deliverable, acceptance criterion, quality gate, and C5 step
 ```
 
@@ -187,7 +184,3 @@ index update = drift.
 ```
 
 STOP. Awaiting Coding mode invocation.
-
----
-
-<!-- devflow-split:plan:end -->

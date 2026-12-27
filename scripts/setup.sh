@@ -3,8 +3,8 @@
 # Usage: bash setup.sh <project-path> <project-name> <stack-csv> [--with-git-hook] [--public|--private] [--private-vault <path>]
 # Example: bash setup.sh ~/git/my-app "my-app" "react,vite,supabase,typescript"
 #
-# Idempotente (spec 002 / INV-1): nunca sobrescreve arquivo existente em .agent/. Rodar de novo
-# so cria o que falta e reporta o que foi pulado.
+# Idempotent (spec 002 / INV-1): never overwrites existing files in .agent/. Running again
+# only creates what is missing and reports what was skipped.
 
 set -e
 
@@ -25,30 +25,30 @@ while [ $# -gt 0 ]; do
       shift ;;
     --public)
       if [ "$REPO_VISIBILITY_OVERRIDE" = "private" ]; then
-        echo "--public e --private sao mutuamente exclusivos" >&2; exit 2
+        echo "--public and --private are mutually exclusive" >&2; exit 2
       fi
       REPO_VISIBILITY_OVERRIDE="public"
       shift ;;
     --private)
       if [ "$REPO_VISIBILITY_OVERRIDE" = "public" ]; then
-        echo "--public e --private sao mutuamente exclusivos" >&2; exit 2
+        echo "--public and --private are mutually exclusive" >&2; exit 2
       fi
       REPO_VISIBILITY_OVERRIDE="private"
       shift ;;
     --private-vault)
       if [ $# -lt 2 ] || [ -z "$2" ]; then
-        echo "--private-vault requer um caminho" >&2; exit 2
+        echo "--private-vault requires a path" >&2; exit 2
       fi
       PRIVATE_VAULT="$2"
       shift 2 ;;
     --private-vault=*)
       PRIVATE_VAULT="${1#--private-vault=}"
       if [ -z "$PRIVATE_VAULT" ]; then
-        echo "--private-vault= requer um caminho" >&2; exit 2
+        echo "--private-vault= requires a path" >&2; exit 2
       fi
       shift ;;
     *)
-      echo "flag desconhecida: $1" >&2; exit 2 ;;
+      echo "unknown flag: $1" >&2; exit 2 ;;
   esac
 done
 PROJECT_SLUG=$(echo "$PROJECT_NAME" | tr '[:upper:]' '[:lower:]' | tr ' ' '-' | tr -cd '[:alnum:]-')
@@ -60,7 +60,7 @@ echo "║  DEVFLOW v3.0 Setup — $PROJECT_NAME"
 echo "╚══════════════════════════════════════════╝"
 echo ""
 
-# ─── 0. Private vault symlinks (antes de mkdir -p .agent) ────────────────────
+# ─── 0. Private vault symlinks (before mkdir -p .agent) ──────────────────────
 if [ -n "$PRIVATE_VAULT" ]; then
   mkdir -p "$PROJECT_PATH"
   if ! python3 - "$PROJECT_PATH" "$PRIVATE_VAULT" <<'PYV'
@@ -68,7 +68,7 @@ import os, sys
 proj = os.path.realpath(sys.argv[1])
 vault = os.path.realpath(sys.argv[2])
 if vault == proj or vault.startswith(proj + os.sep):
-    sys.stderr.write(f"Erro: --private-vault ({vault}) nao pode ser igual ou interno a PROJECT_PATH ({proj})\n")
+    sys.stderr.write(f"Error: --private-vault ({vault}) cannot be equal to or inside PROJECT_PATH ({proj})\n")
     sys.exit(2)
 PYV
   then
@@ -77,7 +77,7 @@ PYV
 
   for name in .agent plans; do
     if [ -e "$PROJECT_PATH/$name" ] && [ ! -L "$PROJECT_PATH/$name" ]; then
-      echo "Erro: $PROJECT_PATH/$name ja existe como diretorio/arquivo real (nao-symlink). Remova ou mova manualmente antes de usar --private-vault." >&2
+      echo "Error: $PROJECT_PATH/$name already exists as a real directory/file (not a symlink). Remove or move it manually before using --private-vault." >&2
       exit 1
     fi
   done
@@ -93,9 +93,9 @@ PYV
     if [ -L "$link_path" ]; then
       cur_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$link_path")"
       if [ "$cur_real" = "$link_target" ]; then
-        echo "  · symlink $link_name -> $link_target ja existe — pulado"
+        echo "  · symlink $link_name -> $link_target already exists — skipped"
       else
-        echo "Erro: symlink $link_path ja aponta para outro destino ($cur_real != $link_target)" >&2
+        echo "Error: symlink $link_path already points to another target ($cur_real != $link_target)" >&2
         exit 1
       fi
     else
@@ -107,12 +107,12 @@ PYV
   if command -v gh >/dev/null 2>&1 && [ -n "$(git -C "$PRIVATE_VAULT" remote 2>/dev/null || true)" ]; then
     vault_vis="$(cd "$PRIVATE_VAULT" && gh repo view --json visibility -q .visibility 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
     if [ "$vault_vis" = "public" ]; then
-      echo "  ⚠ ALERTA: o repositorio do --private-vault ($PRIVATE_VAULT) esta marcado como PUBLIC no GitHub!" >&2
+      echo "  ⚠ WARNING: the --private-vault repository ($PRIVATE_VAULT) is marked as PUBLIC on GitHub!" >&2
     fi
   fi
 fi
 
-# ─── 0b. Visibilidade do repositorio-alvo ────────────────────────────────────
+# ─── 0b. Target repository visibility ────────────────────────────────────────
 IS_PUBLIC=0
 VIS_UNKNOWN=0
 if [ "$REPO_VISIBILITY_OVERRIDE" = "public" ]; then
@@ -164,9 +164,9 @@ echo "  ✓ Directory tree created with 5 categories"
 ln -sf "$DEVFLOW_DIR/DEVFLOW.md" "$AGENT_DIR/DEVFLOW.md"
 echo "  ✓ DEVFLOW.md symlinked"
 
-# ─── 3. Initialize state.json (idempotente — INV-1) ─────────────────────────
+# ─── 3. Initialize state.json (idempotent — INV-1) ──────────────────────────
 if [ -f "$AGENT_DIR/state.json" ]; then
-  echo "  · state.json ja existe — pulado"
+  echo "  · state.json already exists — skipped"
 else
   cat > "$AGENT_DIR/state.json" << EOF
 {
@@ -182,6 +182,7 @@ else
     "id": null,
     "started_at": null,
     "mode": null,
+    "flow": "strict",
     "goal": null,
     "goal_type": null,
     "status": "idle",
@@ -213,7 +214,7 @@ fi
 
 # RULES_INDEX.md
 if [ -f "$MEMORY_DIR/RULES_INDEX.md" ]; then
-  echo "  · RULES_INDEX.md ja existe — pulado"
+  echo "  · RULES_INDEX.md already exists — skipped"
 else
 cat > "$MEMORY_DIR/RULES_INDEX.md" << 'EOF'
 # DEVFLOW Rules Index
@@ -252,7 +253,7 @@ fi
 
 # ANTI_PATTERNS_INDEX.md
 if [ -f "$MEMORY_DIR/ANTI_PATTERNS_INDEX.md" ]; then
-  echo "  · ANTI_PATTERNS_INDEX.md ja existe — pulado"
+  echo "  · ANTI_PATTERNS_INDEX.md already exists — skipped"
 else
 cat > "$MEMORY_DIR/ANTI_PATTERNS_INDEX.md" << 'EOF'
 # DEVFLOW Anti-Patterns Index
@@ -291,7 +292,7 @@ fi
 
 # DECISIONS_INDEX.md
 if [ -f "$MEMORY_DIR/DECISIONS_INDEX.md" ]; then
-  echo "  · DECISIONS_INDEX.md ja existe — pulado"
+  echo "  · DECISIONS_INDEX.md already exists — skipped"
 else
 cat > "$MEMORY_DIR/DECISIONS_INDEX.md" << 'EOF'
 # DEVFLOW Decisions Index
@@ -330,7 +331,7 @@ fi
 
 # CONTRACTS_INDEX.md
 if [ -f "$MEMORY_DIR/CONTRACTS_INDEX.md" ]; then
-  echo "  · CONTRACTS_INDEX.md ja existe — pulado"
+  echo "  · CONTRACTS_INDEX.md already exists — skipped"
 else
 cat > "$MEMORY_DIR/CONTRACTS_INDEX.md" << 'EOF'
 # DEVFLOW Contracts Index
@@ -369,7 +370,7 @@ fi
 
 # KNOWLEDGE_INDEX.md
 if [ -f "$MEMORY_DIR/KNOWLEDGE_INDEX.md" ]; then
-  echo "  · KNOWLEDGE_INDEX.md ja existe — pulado"
+  echo "  · KNOWLEDGE_INDEX.md already exists — skipped"
 else
 cat > "$MEMORY_DIR/KNOWLEDGE_INDEX.md" << 'EOF'
 # DEVFLOW Knowledge Index
@@ -407,19 +408,19 @@ EOF
 fi
 
 # ─── 4b. Create the two lifecycle ledgers (PO-2 / spec 002) ─────────────────
-# Vazios de proposito: o relogio de cada um so comeca a contar quando o arquivo e
-# COMMITADO (FR-003 — derivado do git, Q1 decidida). Ver aviso no resumo final.
+# Intentionally empty: the clock for each ledger only starts ticking when the file
+# is COMMITTED (FR-003 — derived from git, Q1 decided). See notice in final summary.
 for ledger in process-friction.jsonl attempts.jsonl; do
   L="$MEMORY_DIR/$ledger"
   if [ -f "$L" ]; then
-    echo "  · $ledger ja existe — pulado"
+    echo "  · $ledger already exists — skipped"
   else
     : > "$L"
-    echo "  ✓ $ledger created (vazio)"
+    echo "  ✓ $ledger created (empty)"
   fi
 done
 
-# ─── 5. .gitignore: cria se falta, completa linha a linha se parcial ────────
+# ─── 5. .gitignore: create if missing, complete line by line if partial ─────
 GITIGNORE="$PROJECT_PATH/.gitignore"
 if [ "$IS_PUBLIC" = 1 ]; then
   GITIGNORE_LINES=(".agent" "plans")
@@ -435,22 +436,22 @@ if [ "$IS_PUBLIC" = 1 ]; then
       grep -qxF "$l" "$GITIGNORE" || { echo "$l" >> "$GITIGNORE"; added=$((added+1)); }
     done
     if [ "$added" -gt 0 ]; then
-      echo "  ✓ .gitignore updated ($added linha(s) adicionada(s) — modo publico)"
+      echo "  ✓ .gitignore updated ($added line(s) added — public mode)"
     else
-      echo "  · .gitignore ja tem todas as entradas publicas — pulado"
+      echo "  · .gitignore already has all public entries — skipped"
     fi
   fi
 
   tracked_files="$(git -C "$PROJECT_PATH" ls-files .agent plans 2>/dev/null || true)"
   if [ -n "$tracked_files" ]; then
-    echo "  ⚠ ALERTA: ha arquivos ja rastreados (tracked) pelo Git em .agent/ ou plans/:" >&2
+    echo "  ⚠ WARNING: there are files already tracked by Git in .agent/ or plans/:" >&2
     while IFS= read -r tf; do
       [ -n "$tf" ] && printf '    %s\n' "$tf" >&2
     done <<< "$tracked_files"
-    echo "    Execute: git rm -r --cached .agent plans" >&2
+    echo "    Run: git rm -r --cached .agent plans" >&2
   fi
   if [ -z "$PRIVATE_VAULT" ]; then
-    echo "  ⚠ Memoria e plans estao configurados como local-only (sem vault privado). Use --private-vault <path> para versionar em repo privado."
+    echo "  ⚠ Memory and plans are configured as local-only (no private vault). Use --private-vault <path> to version them in a private repo."
   fi
 else
   GITIGNORE_LINES=(".agent/sessions/" ".agent/evolution/" ".agent/state.json")
@@ -467,59 +468,59 @@ else
       grep -qxF "$l" "$GITIGNORE" || { echo "$l" >> "$GITIGNORE"; added=$((added+1)); }
     done
     if [ "$added" -gt 0 ]; then
-      echo "  ✓ .gitignore updated ($added linha(s) adicionada(s))"
+      echo "  ✓ .gitignore updated ($added line(s) added)"
     else
-      echo "  · .gitignore ja tem todas as entradas — pulado"
+      echo "  · .gitignore already has all entries — skipped"
     fi
   fi
   if [ "$VIS_UNKNOWN" = 1 ]; then
-    echo "  · Visibilidade do repositorio nao detectada — default privado preservado. Se for repositorio publico, use --public ou --private-vault <path>."
+    echo "  · Repository visibility not detected — private default preserved. If this is a public repository, use --public or --private-vault <path>."
   fi
 fi
 
-# ─── 5b2. --with-git-hook: nivel 2 do FR-003 (mode-gate.sh), opcional ──────
+# ─── 5b2. --with-git-hook: FR-003 level 2 (mode-gate.sh), optional ───────────
 if [ "$WITH_GIT_HOOK" = 1 ]; then
   GIT_HOOKS_DIR="$PROJECT_PATH/.git/hooks"
   if [ -d "$GIT_HOOKS_DIR" ]; then
     HOOK_FILE="$GIT_HOOKS_DIR/pre-commit"
     if [ -e "$HOOK_FILE" ]; then
-      echo "  ⚠ $HOOK_FILE ja existe — nao sobrescrito (instale a mao se quiser o mode-gate)"
+      echo "  ⚠ $HOOK_FILE already exists — not overwritten (install manually if you want mode-gate)"
     else
       cat > "$HOOK_FILE" << HOOKEOF
 #!/usr/bin/env bash
-# Instalado por setup.sh --with-git-hook (spec 002, FR-006).
-# Nivel 2 do FR-003 (spec 001): so INVOCA o nivel 1 (mode-gate.sh), nunca copia sua logica.
-# Fail-open por design — ver o cabecalho de mode-gate.sh.
+# Installed by setup.sh --with-git-hook (spec 002, FR-006).
+# Level 2 of FR-003 (spec 001): only INVOKES level 1 (mode-gate.sh), never copies its logic.
+# Fail-open by design — see the header of mode-gate.sh.
 GATE="$DEVFLOW_DIR/scripts/mode-gate.sh"
 [ -x "\$GATE" ] || exit 0
 [ -f .agent/state.json ] || exit 0
 out="\$("\$GATE" --state .agent/state.json)"
 ok="\$(printf '%s' "\$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ok", True))' 2>/dev/null)"
 if [ "\$ok" = "False" ]; then
-  echo "DEVFLOW mode-gate bloqueou o commit: \$out" >&2
+  echo "DEVFLOW mode-gate blocked commit: \$out" >&2
   exit 1
 fi
 exit 0
 HOOKEOF
       chmod +x "$HOOK_FILE"
-      echo "  ✓ pre-commit hook instalado ($HOOK_FILE)"
+      echo "  ✓ pre-commit hook installed ($HOOK_FILE)"
     fi
   else
-    echo "  ⚠ $GIT_HOOKS_DIR nao existe (repo sem git init?) — hook nao instalado"
+    echo "  ⚠ $GIT_HOOKS_DIR does not exist (repo without git init?) — hook not installed"
   fi
 fi
 
 # ─── 5b. Install the DEVFLOW sub-skills ─────────────────────────────────────
-# As 6 sub-skills sao versionadas DENTRO deste repo, mas a descoberta olha UM nivel
-# abaixo de ~/.claude/skills/ — sub-skill aninhada nao e encontrada. Sem este passo o
-# operador tem 1 skill em vez de 7, e descobre pela AUSENCIA (falha silenciosa).
+# The 7 sub-skills are versioned INSIDE this repo, but skill discovery looks ONE level
+# below ~/.claude/skills/ — nested sub-skills are not found. Without this step the
+# operator gets 1 skill instead of 8, and discovers it by ABSENCE (silent failure).
 echo "→ Installing DEVFLOW sub-skills..."
 SKILL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -x "$SKILL_ROOT/scripts/install-skills.sh" ]; then
   if bash "$SKILL_ROOT/scripts/install-skills.sh"; then
     echo "  ✓ sub-skills linked"
   else
-    # NAO abortar o setup do projeto por causa disto — mas tambem NAO relatar sucesso.
+    # Do NOT abort project setup because of this — but also do NOT report success.
     echo "  ⚠ sub-skill install FAILED (see above). Only /devflow is available; run scripts/install-skills.sh by hand." >&2
   fi
 else
@@ -530,14 +531,14 @@ fi
 echo ""
 echo "✓ DEVFLOW v3.0 setup complete!"
 echo ""
-echo "⚠ O relogio dos ledgers so comeca no commit que adicionar cada arquivo ao git"
-echo "  (process-friction.jsonl / attempts.jsonl — marco derivado do git, spec 002 Q1)."
-echo "  Ate la, cada ledger conta como inativo."
+echo "⚠ The ledger clock only starts on the commit that adds each file to git"
+echo "  (process-friction.jsonl / attempts.jsonl — git-derived milestone, spec 002 Q1)."
+echo "  Until then, each ledger counts as inactive."
 echo ""
 echo "Next steps:"
 echo "  1. Add rules: cp templates/examples/RULE_TEMPLATE.md .agent/memory/rules/react_and_ui/R-001.md"
 echo "  2. Add decisions: cp templates/examples/ADR_TEMPLATE.md .agent/memory/decisions/data_and_schema/ADR-001.md"
 echo "  3. Review RULES_INDEX.md and other indexes as you add items"
 echo "  4. Invoke /devflow in Claude Code to start using the skill"
-echo "     (modes: /devflow-spec · /devflow-plan · /devflow-ceremony · /devflow-code · /devflow-ideation · /devflow-distill)"
+echo "     (modes: /devflow-spec · /devflow-plan · /devflow-ceremony · /devflow-code · /devflow-review · /devflow-ideation · /devflow-distill)"
 echo ""

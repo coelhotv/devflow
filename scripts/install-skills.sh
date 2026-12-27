@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# install-skills.sh — liga as 6 sub-skills do DEVFLOW ao diretorio que o harness descobre.
+# install-skills.sh — links the 7 DEVFLOW sub-skills into the directory discovered by the harness.
 #
-# Por que existe: a descoberta de skills olha UM nivel abaixo de ~/.claude/skills/, e as
-# sub-skills sao versionadas DENTRO do repo (skills/devflow-*/). Sub-skill aninhada nao e
-# encontrada. Sem este passo, um clone limpo entrega 1 skill em vez de 7 — em silencio,
-# que e a classe do AP-325. O symlink nao se versiona; por isso a instalacao e um passo.
+# Why it exists: skill discovery looks ONE level below ~/.claude/skills/, and the
+# sub-skills are versioned INSIDE the repo (skills/devflow-*/). Nested sub-skills are not
+# found. Without this step, a clean clone delivers 1 skill instead of 8 — silently,
+# which is the AP-325 failure class. Symlinks are not versioned; that is why install is a step.
 #
-# Uso:  bash scripts/install-skills.sh [--dry-run] [--dest DIR]
+# Usage:  bash scripts/install-skills.sh [--dry-run] [--dest DIR]
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,39 +16,39 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --dest) DEST="$2"; shift ;;
-    *) echo "flag desconhecida: $1" >&2; exit 2 ;;
+    *) echo "unknown flag: $1" >&2; exit 2 ;;
   esac
   shift
 done
 
 SKILLS_DIR="$REPO/skills"
-[ -d "$SKILLS_DIR" ] || { echo "FALHOU: $SKILLS_DIR nao existe — nada a instalar (antes da quebra, ESTE e o resultado esperado)" >&2; exit 1; }
+[ -d "$SKILLS_DIR" ] || { echo "FAILED: $SKILLS_DIR does not exist — nothing to install (before splitting, THIS is the expected result)" >&2; exit 1; }
 
 found=0
 for src in "$SKILLS_DIR"/devflow-*; do
   [ -d "$src" ] || continue
-  [ -f "$src/SKILL.md" ] || { echo "FALHOU: $src sem SKILL.md" >&2; exit 1; }
+  [ -f "$src/SKILL.md" ] || { echo "FAILED: $src is missing SKILL.md" >&2; exit 1; }
   found=$((found+1))
 done
-[ "$found" -gt 0 ] || { echo "FALHOU: nenhuma sub-skill em $SKILLS_DIR" >&2; exit 1; }
+[ "$found" -gt 0 ] || { echo "FAILED: no sub-skills found in $SKILLS_DIR" >&2; exit 1; }
 
 mkdir -p "$DEST"
 
-# PRE-FLIGHT: conferir TODOS os destinos antes de escrever QUALQUER um. Sem isto, um destino
-# ruim no meio da lista deixa metade instalada e metade nao — estado parcial que o operador
-# so descobre pela ausencia de uma skill.
+# PRE-FLIGHT: check ALL destinations before writing ANY one. Without this, a bad
+# destination mid-list leaves half installed and half not — partial state that the
+# operator only discovers by the absence of a skill.
 for src in "$SKILLS_DIR"/devflow-*; do
   [ -d "$src" ] || continue
   link="$DEST/$(basename "$src")"
   if [ -L "$link" ]; then
     current="$(readlink "$link")"
     [ "$current" = "$src" ] || {
-      echo "FALHOU (pre-flight): $link ja aponta para '$current' (esperado '$src')." >&2
-      echo "        Remova ou aponte a mao — este script nao sobrescreve link de outra origem." >&2
-      echo "        NADA foi instalado." >&2; exit 1; }
+      echo "FAILED (pre-flight): $link already points to '$current' (expected '$src')." >&2
+      echo "        Remove or repoint it manually — this script does not overwrite links from another source." >&2
+      echo "        NOTHING was installed." >&2; exit 1; }
   elif [ -e "$link" ]; then
-    echo "FALHOU (pre-flight): $link existe e NAO e symlink. Nao sera tocado." >&2
-    echo "        NADA foi instalado." >&2; exit 1
+    echo "FAILED (pre-flight): $link exists and is NOT a symlink. Will not touch it." >&2
+    echo "        NOTHING was installed." >&2; exit 1
   fi
 done
 
@@ -61,16 +61,16 @@ for src in "$SKILLS_DIR"/devflow-*; do
   if [ -L "$link" ]; then
     current="$(readlink "$link")"
     if [ "$current" = "$src" ]; then
-      echo "ok (ja instalado)  $name"; skipped=$((skipped+1)); continue
+      echo "ok (already installed)  $name"; skipped=$((skipped+1)); continue
     fi
-    # Symlink de outra origem: NAO sobrescrever calado. Quem instalou pode ter tido motivo,
-    # e apagar por conta propria e exatamente o silencio que este script existe para evitar.
-    echo "FALHOU: $link ja aponta para '$current' (esperado '$src')." >&2
-    echo "        Remova ou aponte a mao — este script nao sobrescreve link de outra origem." >&2
+    # Symlink from another source: do NOT overwrite silently. Whoever installed it may have
+    # had a reason, and deleting on our own is exactly the silence this script exists to avoid.
+    echo "FAILED: $link already points to '$current' (expected '$src')." >&2
+    echo "        Remove or repoint it manually — this script does not overwrite links from another source." >&2
     exit 1
   elif [ -e "$link" ]; then
-    # Diretorio/arquivo REAL: apagar seria irreversivel. Nunca.
-    echo "FALHOU: $link existe e NAO e symlink. Nao sera tocado." >&2
+    # REAL directory/file: deleting would be irreversible. Never.
+    echo "FAILED: $link exists and is NOT a symlink. Will not touch it." >&2
     exit 1
   fi
 
@@ -78,13 +78,13 @@ for src in "$SKILLS_DIR"/devflow-*; do
     echo "[dry-run] ln -s $src $link"
   else
     ln -s "$src" "$link"
-    echo "instalado         $name"
+    echo "installed         $name"
   fi
   ok=$((ok+1))
 done
 
 echo "---"
-echo "destino: $DEST"
-echo "novos: $ok · ja existentes: $skipped · total de sub-skills no repo: $found"
-[ "$DRY" = 1 ] && echo "(dry-run — nada foi escrito)"
+echo "dest: $DEST"
+echo "new: $ok · existing: $skipped · total sub-skills in repo: $found"
+[ "$DRY" = 1 ] && echo "(dry-run — nothing was written)"
 exit 0

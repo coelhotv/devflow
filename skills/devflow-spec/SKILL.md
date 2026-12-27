@@ -1,18 +1,17 @@
 ---
 name: devflow-spec
 description: >-
-  Converte intenção em especificação numerada: nome curto, numeração sequencial, classificação de Tier, spec.md com Proof Obligations e sincronia do índice de specs. Invocada pelo operador (`/devflow-spec`). Não auto-invocar: escolher o modo é do operador, não do agente (R-065).
+  Converts intent into a numbered specification: short name, sequential numbering, Tier classification, spec.md with Proof Obligations, and specs index sync. Invoked by the operator (`/devflow-spec`). Do not self-invoke: choosing the mode belongs to the operator, not the agent (R-065).
 compatibility: Designed for Claude Code (or similar products)
 ---
 
-# Modo Specifying do DEVFLOW (S0–S6)
+# DEVFLOW Specifying Mode (S0–S6)
 
-> ⚠️ **Ordem obrigatória.** Se você não leu o `.agent/state.json` nesta sessão, **invoque `/devflow` primeiro** — o núcleo carrega o bootstrap, o HARD STOP e a R-065. Esta skill é um modo do DEVFLOW, não um processo autônomo: ela **lê e escreve o `state.json`**, que é a única transição válida entre modos (contexto herdado não conta).
+> ⚠️ **Mandatory order.** If you have not read `.agent/state.json` in this session, **invoke `/devflow` first** — the core loads the bootstrap, HARD STOP, and R-065. This skill is a DEVFLOW mode, not an autonomous process: it **reads and writes `state.json`**, which is the only valid transition between modes (inherited context does not count).
 
-> Referências e scripts vivem na raiz do repositório da skill `devflow`:
-> `~/SKILLS/devflow/references/` e `~/SKILLS/devflow/scripts/`.
+> References and scripts live at the root of the `devflow` skill repository:
+> `<devflow-root>/references/` and `<devflow-root>/scripts/` (`<devflow-root>` = directory where the `devflow` skill is installed).
 
-<!-- devflow-split:spec:begin -->
 ## Mode: Specifying
 
 **Purpose:** Convert product or development intent into a durable, numbered feature specification before technical planning.
@@ -104,15 +103,15 @@ Tier 1 (lite) — keep it to one screen:
     and citable. Tier 1+: an AC without a PO is INVALID.
   - Functional Requirements (FR-###)
   - Success Criteria (SC-###) — include SC: "100% of ACs have a closed PO (status [x]) by end of C-mode"
-  - **`## Non-Goals`** — ≥2 itens, obrigatório em T1 e T2 (T0 não tem spec). Cada item nomeia algo
-    ADJACENTE que alguém razoavelmente esperaria desta spec e que ela RECUSA, com o motivo em uma
-    linha. "Não refatorar o resto" é ritual, não Non-Goal: não nomeia nada adjacente nem diz por quê.
-    O teste do item: alguém poderia ter escrito um FR para ele? Se não poderia, não é um Non-Goal.
-  - **`## Invariants`** — regras que nenhuma parte da implementação pode violar, numeradas `INV-N`.
-    Ressalva de promoção: um invariante que sobrevive à entrega e passa a valer para OUTRO trabalho
-    deixou de ser desta spec — promova-o a `CON-NNN` no CONTRACTS_INDEX e deixe aqui só a referência.
-    Invariante que ninguém fora desta spec vai ler fica aqui mesmo.
-    [PILOTO 2026-09 · origin: proactive · remoção: ver DEVFLOW-META.md, MP-004]
+  - **`## Non-Goals`** — ≥2 items, mandatory in T1 and T2 (T0 has no spec). Each item names something
+    ADJACENT that someone would reasonably expect from this spec and that it REFUSES, with the reason
+    in one line. "Do not refactor the rest" is ritual, not a Non-Goal: it names nothing adjacent and
+    gives no reason. The test for an item: could someone have written an FR for it? If not, it is not
+    a Non-Goal.
+  - **`## Invariants`** — rules that no part of the implementation may violate, numbered `INV-N`.
+    Promotion caveat: an invariant that outlives delivery and starts applying to OTHER work has ceased
+    to belong to this spec — promote it to `CON-NNN` in CONTRACTS_INDEX and leave only the reference
+    here. An invariant that nobody outside this spec will read stays right here.
   - Assumptions / Open Questions
 
 Tier 2 (full) — also:
@@ -128,13 +127,13 @@ Tier 2 (full) — also:
     letter. Put the epic-level SC here too, distinct from each slice's.
   - Each `po` block declares `slice:` — the slice that owns it. Without it, a later gate cannot
     tell which POs this slice had to close, and ends up demanding all of them.
-  - Tier 2 exige `boundary:` no bloco — o que NÃO vale fazer para chegar na AC. Sem isso, a PO é
-    satisfazível apagando o teste.
-  - `evidence_class:` NÃO se escreve aqui: é declarada no C4, ao fechar, porque é propriedade da
-    prova obtida e não da prometida. Escrevê-la na emissão seria o agente prometendo a própria nota.
-  - Bloco legado sem os campos novos NÃO é inválido: backfill oportunista, só nas POs que a sessão
-    tocar (mesma regra do backfill pré-v2.1).
-    [PILOTO 2026-09 · origin: proactive]
+  - Tier 2 requires `boundary:` in the block — what is NOT allowed in order to satisfy the AC. Without
+    this, the PO can be satisfied by deleting the test.
+  - `evidence_class:` is NOT written here: it is declared in C4, upon closing, because it is a property
+    of the obtained proof rather than the promised one. Writing it at emission time would be the agent
+    grading its own homework.
+  - A legacy block without the new fields is NOT invalid: opportunistic backfill, only on the POs that
+    the session touches (same rule as the pre-v2.1 backfill).
 
 Specifying focuses on WHAT and WHY. Do NOT choose stack, files, APIs,
 database tables, or implementation details here (those go in plan.md / C2).
@@ -177,17 +176,13 @@ STOP. Awaiting Planning mode invocation.
 
 ---
 
-<!-- devflow-split:spec:end -->
-
-<!-- devflow-split:qr:begin -->
 ## Quick Reference — Do / Do Not
 
-> Recorte **deste modo**. A tabela completa do DEVFLOW está distribuída pelas 7 skills — o núcleo (`/devflow`) guarda as linhas transversais.
+> Excerpt **for this mode**. The full DEVFLOW table is distributed across the 8 skills — the core (`/devflow`) holds the cross-cutting rows.
 
 | DO | DO NOT |
 |----|--------|
 | Register/update the spec row in the specs index/README on creation AND every status change | Create a spec dir or change its status without updating the specs index (silent drift) |
-| Escrever ≥2 Non-Goals que nomeiem um FR adjacente recusado | Escrever "não refatorar o resto" e chamar de Non-Goal |
-| Promover a CON-NNN o invariante que vale fora desta spec | Deixar `INV-N` local virar contrato implícito do projeto |
-| Tier 2 com 1 slice; cada slice extra com motivo escrito (deploy, tamanho, isolamento pedido, canal) | Fatiar 1 defeito por slice — cada slice custa sessão, smoke e cota ao operador |
-<!-- devflow-split:qr:end -->
+| Write ≥2 Non-Goals that name a refused adjacent FR | Write "do not refactor the rest" and call it a Non-Goal |
+| Promote to CON-NNN any invariant that applies outside this spec | Let a local `INV-N` become an implicit project contract |
+| Tier 2 with 1 slice; each extra slice with a written reason (deploy, size, requested isolation, channel) | Slice 1 defect per slice — each slice costs the operator a session, a smoke test, and quota |

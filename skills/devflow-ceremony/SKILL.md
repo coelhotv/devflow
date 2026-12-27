@@ -1,29 +1,28 @@
 ---
 name: devflow-ceremony
 description: >-
-  Refina spec/plano antes de codar: CEO, design, engenharia, DevEx e segurança. Sub-modo vai como argumento (`ceo`, `design`, `eng`, `devex`, `sec`, `auto`). Invocada pelo operador (`/devflow-ceremony`). Não auto-invocar: escolher o modo é do operador, não do agente (R-065).
+  Refines spec/plan before coding: CEO, design, engineering, DevEx, and security. Sub-mode is passed as an argument (`ceo`, `design`, `eng`, `devex`, `sec`, `auto`). Invoked by the operator (`/devflow-ceremony`). Do not self-invoke: choosing the mode belongs to the operator, not the agent (R-065).
 compatibility: Designed for Claude Code (or similar products)
 ---
 
-# Cerimônias de revisão do DEVFLOW (RC1–RC4, RC-SEC, RC-AUTO)
+# DEVFLOW Review Ceremonies (RC1–RC4, RC-SEC, RC-AUTO)
 
-> ⚠️ **Ordem obrigatória.** Se você não leu o `.agent/state.json` nesta sessão, **invoque `/devflow` primeiro** — o núcleo carrega o bootstrap, o HARD STOP e a R-065. Esta skill é um modo do DEVFLOW, não um processo autônomo: ela **lê e escreve o `state.json`**, que é a única transição válida entre modos (contexto herdado não conta).
+> ⚠️ **Mandatory order.** If you have not read `.agent/state.json` in this session, **invoke `/devflow` first** — the core loads bootstrap, HARD STOP, and R-065. This skill is a DEVFLOW mode, not an autonomous process: it **reads and writes `state.json`**, which is the only valid transition between modes (inherited context does not count).
 
-> Referências e scripts vivem na raiz do repositório da skill `devflow`:
-> `~/SKILLS/devflow/references/` e `~/SKILLS/devflow/scripts/`.
+> References and scripts live at the root of the `devflow` skill repository:
+> `<devflow-root>/references/` and `<devflow-root>/scripts/` (`<devflow-root>` = directory where the `devflow` skill is installed).
 
-<!-- devflow-split:ceremony:begin -->
 ## 🔮 Review Ceremonies (Opt-in)
 
 **Purpose:** Simulate internal team roles to refine the spec/plan BEFORE advancing to Planning or Coding. You are not here to rubber-stamp. You are here to make the plan extraordinary, catch every landmine, and ensure that when this ships, it ships at the highest possible standard.
 
-**Invocation:** The operator explicitly chooses which ceremony to run:
-- `/devflow ceo-review` (RC1)
-- `/devflow design-review` (RC2)
-- `/devflow eng-review` (RC3)
-- `/devflow devex-review` (RC4)
-- `/devflow security-review` (RC-SEC — applicability-gated, like RC2/RC4)
-- `/devflow autoplan` (RC-AUTO: Runs RC1→RC2→RC3→RC-SEC→RC4 sequentially; RC2/RC4/RC-SEC self-skip when not applicable)
+**Invocation:** The operator explicitly chooses which ceremony to run via `/devflow-ceremony <ceo|design|eng|devex|sec|auto>`:
+- `/devflow-ceremony ceo` (RC1)
+- `/devflow-ceremony design` (RC2)
+- `/devflow-ceremony eng` (RC3)
+- `/devflow-ceremony devex` (RC4)
+- `/devflow-ceremony sec` (RC-SEC — applicability-gated, like RC2/RC4)
+- `/devflow-ceremony auto` (RC-AUTO: Runs RC1→RC2→RC3→RC-SEC→RC4 sequentially; RC2/RC4/RC-SEC self-skip when not applicable)
 
 > [!CAUTION]
 > **HITL INVARIANT:** Ceremonies (including Autoplan) NEVER auto-promote the DEVFLOW state to the next mode (Planning, Coding, etc.). They always end in a STOP gate awaiting operator confirmation. This is the defining invariant of devflow — the operator controls mode transitions, not the agent.
@@ -35,7 +34,7 @@ Upon entering any ceremony, update state.json:
 {
   "session": {
     "mode": "ceremony",
-    "ceremony_type": "<ceo-review|design-review|eng-review|devex-review|autoplan>",
+    "ceremony_type": "<ceo-review|design-review|eng-review|devex-review|security-review|autoplan>",
     "status": "reviewing",
     "ceremonies_run": ["<list of completed ceremonies>"],
     "ceremony_findings_count": 0,
@@ -277,12 +276,12 @@ Every great developer tool has a magical moment: the instant a developer goes fr
 
 **Project-specific security rules — use them, don't reinvent:** If the project documents its own security conventions (in CLAUDE.md/AGENTS.md, a security rule catalog, migration templates, or a DB-change preflight), **load and enforce those as the authority**. RC-SEC supplies the generic adversarial lens; the project's own catalog supplies the specifics. Do not invent rules the project hasn't adopted.
 
-**Public repositories & private vaults:** em repositórios `PUBLIC` (standalone ou *split-repo* com `setup.sh --private-vault`), verificar isolamento de `.agent` e `plans` no `.gitignore` (sem barra final), manter specs/provas `PO-SEC-N` com comandos PoC fora do repositório/PR público e consultar `references/public-repo-security-ops.md` (modo `receipt` + `.agent/reviews/pr-<N>.md`, *GitHub Security Advisory* / *Temporary Private Fork* e redação defensiva).
+**Public repositories & private vaults:** in `PUBLIC` repositories (standalone or *split-repo* with `setup.sh --private-vault`), verify `.agent` and `plans` isolation in `.gitignore` (no trailing slash), keep specs/proofs `PO-SEC-N` with PoC commands outside the public repository/PR, and consult `references/public-repo-security-ops.md` (`receipt` mode + `.agent/reviews/pr-<N>.md`, *GitHub Security Advisory* / *Temporary Private Fork*, and defensive redaction).
 
 **Output:** For each finding: surface touched · the specific risk · severity (Critical/High/Medium) · the concrete control to add. Critical/High security findings default to **ASK** (operator judgment) — never silently auto-resolve a security decision.
 
-**Emit Proof Obligations (Tier 1+).** A security finding that "affirmado, não demonstrado" is the
-exact failure mode that hits weak models hardest ("RLS aplicada" with no proof). For each control
+**Emit Proof Obligations (Tier 1+).** A security finding that is "claimed, not demonstrated" is the
+exact failure mode that hits weak models hardest ("RLS applied" with no proof). For each control
 you require, emit a formal `po` block into the spec so C4 must DEMONSTRATE it, not just claim it:
 ```po PO-SEC-N
 ac:     <the control that must hold — e.g. unauthorized actor cannot read resource Y>
@@ -304,8 +303,8 @@ One command. Rough plan in, fully reviewed plan out.
 
 **Sequential execution:** RC1→RC2→RC3→RC-SEC→RC4, in strict order. Each phase MUST complete fully before the next begins. Never run phases in parallel — each builds on the previous. RC2/RC4/RC-SEC self-skip when their applicability gate doesn't match.
 
-Cada fase abre com a Posição inicial (passo 0 do *Ceremony Output Persistence*) ANTES de reler as
-fases anteriores. Sequência não é consenso: o RC3 constrói sobre o RC1, mas declara onde discorda.
+Each phase opens with its Initial Position (step 0 of *Ceremony Output Persistence*) BEFORE re-reading previous
+phases. Sequence is not consensus: RC3 builds on RC1, but declares where it disagrees.
 
 **The 6 Decision Principles (auto-answer intermediate questions):**
 1. **Choose completeness** — Ship the whole thing. Pick the approach that covers more edge cases.
@@ -343,26 +342,24 @@ the ceremony output. This is the absorption point — no per-ceremony PO field; 
 - RC1: none — scope/bet decisions are not verifiability claims.
 - RC3: emits no PO; it calibrates Guard level (see RC3 Guard calibration).
 
-0. **Posição antes da leitura (F8).** Ao abrir um RC, e ANTES de reabrir os achados de
-   cerimônias anteriores ou qualquer segunda opinião, grave no output deste RC:
+0. **Position before reading (F8).** Upon opening an RC, and BEFORE reopening findings from
+   previous ceremonies or any second opinion, record in this RC's output:
    ```
-   ### Posição inicial — <RC> · <ISO timestamp>
-   - Posição: <uma frase>
-   - Três razões mais fortes: <1> · <2> · <3>
-   - Maior risco do caminho que eu prefiro: <uma frase>
+   ### Initial position — <RC> · <ISO timestamp>
+   - Position: <one sentence>
+   - Three strongest reasons: <1> · <2> · <3>
+   - Biggest risk of my preferred path: <one sentence>
    ```
-   Só DEPOIS leia o resto e sintetize. Na síntese, onde a sua conclusão final divergir da posição
-   inicial, diga O QUE mudou sua cabeça (achado de qual RC, ou qual trecho). Concordância total com
-   o RC anterior é permitida — mas precisa ser declarada, não herdada em silêncio.
-   ⚠️ Em sessão única isto NÃO é independência (o RC anterior já está no contexto): é rastro de
-   ancoragem. Voz independente de verdade é o passo 0b.
-   [PILOTO 2026-09 · origin: proactive · remoção: ver DEVFLOW-META.md, MP-005]
-0b. **Voz externa (opcional, Tier 2).** Com as posições registradas, o operador pode pedir:
-   `~/SKILLS/devflow/scripts/second-opinion.sh --artifact <spec|plan> --spec-dir <dir>`
-   Processo frio, sem esta conversa. Os findings são INSUMO: cada um vira decisão registrada
-   (acolhido com a mudança, ou recusado com o motivo) — nunca veredito automático. Saída
-   "unavailable" (fail-open) é anotada e a cerimônia segue.
-   [PILOTO 2026-09 · origin: proactive · remoção: ver DEVFLOW-META.md, MP-005]
+   Only AFTER that read the rest and synthesize. In the synthesis, where your final conclusion diverges from the
+   initial position, state WHAT changed your mind (finding from which RC, or which excerpt). Full agreement with
+   the previous RC is allowed — but must be declared, not silently inherited.
+   ⚠️ In a single session this is NOT independence (the previous RC is already in context): it is an anchoring
+   trail. True independent voice is step 0b.
+0b. **External voice (optional, Tier 2).** With positions recorded, the operator may request:
+   `<devflow-root>/scripts/second-opinion.sh --artifact <spec|plan> --spec-dir <dir>`
+   Cold process, without this conversation. Findings are INPUT: each one becomes a recorded
+   decision (accepted with the change, or rejected with the reason) — never an automatic verdict. An
+   "unavailable" output (fail-open) is noted and the ceremony proceeds.
 1. **If `spec.md` exists:** Append findings and scope decisions to `spec.md` under a `## Ceremony: <type>` heading.
 2. **If `spec.md` DOES NOT exist:** Create `ceremony_<type>_XXXX.md` in `.agent/ceremonies/` (if `.agent/` exists) or `plans/` (fallback).
 3. Update `state.json`:
@@ -376,16 +373,12 @@ STOP. Awaiting next ceremony OR planning invocation.
 
 ---
 
-<!-- devflow-split:ceremony:end -->
-
-<!-- devflow-split:qr:begin -->
 ## Quick Reference — Do / Do Not
 
-> Recorte **deste modo**. A tabela completa do DEVFLOW está distribuída pelas 7 skills — o núcleo (`/devflow`) guarda as linhas transversais.
+> Excerpt **for this mode**. The full DEVFLOW table is distributed across the 8 skills — the core (`/devflow`) holds the cross-cutting rows.
 
 | DO | DO NOT |
 |----|--------|
 | Run at least RC3 (Eng Review) before coding Tier 2 work | Skip ceremonies to save time on Tier 2 work |
 | Challenge premises via RC1 when goal is ambiguous | Run all 4 ceremonies on Tier 0/1 work (anti-bloat) |
-| Gravar a posição inicial do RC antes de reler achados anteriores | Sintetizar herdando a conclusão do RC anterior sem declarar |
-<!-- devflow-split:qr:end -->
+| Record the RC's initial position before re-reading previous findings | Synthesize by inheriting the previous RC's conclusion without declaring it |

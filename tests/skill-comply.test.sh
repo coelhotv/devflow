@@ -9,7 +9,7 @@ bad() { echo "  ✗ $1"; fail=$((fail+1)); }
 jq_() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
 
 echo "== skill-comply"
-m="$($S --skill skills/devflow-code/SKILL.md --from '### C5 — Post-Code Protocol' --to '### Integration with /deliver-sprint' --scenario $SC --measure)"
+m="$($S --skill skills/devflow-code/SKILL.md --from '### C5 — Post-Code Protocol' --to '### Optional External Integrations' --scenario $SC --measure)"
 [ "$(echo "$m" | jq_ 'd["section_lines"] > 50 and "7b" in open("skills/devflow-code/SKILL.md").read()')" = True ] && ok "measure extrai a seção C5" || bad "measure: $m"
 [ "$(echo "$m" | jq_ 'd["levels"]')" = "['supportive', 'neutral', 'competing']" ] && ok "3 níveis de rigor" || bad "níveis: $m"
 

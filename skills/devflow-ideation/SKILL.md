@@ -1,18 +1,17 @@
 ---
 name: devflow-ideation
 description: >-
-  Diagnóstico de produto antes de especificar: valida demanda, status quo e a menor versão que alguém pagaria. Não produz código nem spec. Invocada pelo operador (`/devflow-ideation`). Não auto-invocar: escolher o modo é do operador, não do agente (R-065).
+  Product diagnostic before specifying: validates demand, status quo, and the smallest version someone would pay for. Produces neither code nor specs. Invoked by the operator (`/devflow-ideation`). Do not self-invoke: choosing the mode belongs to the operator, not the agent (R-065).
 compatibility: Designed for Claude Code (or similar products)
 ---
 
-# Modo Ideation do DEVFLOW (I0–I5)
+# DEVFLOW Ideation Mode (I0–I5)
 
-> ⚠️ **Ordem obrigatória.** Se você não leu o `.agent/state.json` nesta sessão, **invoque `/devflow` primeiro** — o núcleo carrega o bootstrap, o HARD STOP e a R-065. Esta skill é um modo do DEVFLOW, não um processo autônomo: ela **lê e escreve o `state.json`**, que é a única transição válida entre modos (contexto herdado não conta).
+> ⚠️ **Mandatory order.** If you have not read `.agent/state.json` in this session, **invoke `/devflow` first** — the core loads the bootstrap, HARD STOP, and R-065. This skill is a DEVFLOW mode, not an autonomous process: it **reads and writes `state.json`**, which is the only valid transition between modes (inherited context does not count).
 
-> Referências e scripts vivem na raiz do repositório da skill `devflow`:
-> `~/SKILLS/devflow/references/` e `~/SKILLS/devflow/scripts/`.
+> References and scripts live at the root of the `devflow` skill repository:
+> `<devflow-root>/references/` and `<devflow-root>/scripts/` (`<devflow-root>` = directory where the `devflow` skill is installed).
 
-<!-- devflow-split:ideation:begin -->
 ## Mode: Ideation
 
 **Purpose:** A YC-style product diagnostic (office-hours), applied to whatever stage the project is at. Use when the goal is vague, exploratory, or requires premise validation before specifying. This mode produces a design draft — NOT code, NOT specs.
@@ -23,7 +22,7 @@ compatibility: Designed for Claude Code (or similar products)
 
 Most real work is **evolution**, not creation. Do not force the 0→1 "who pays?" frame onto a feature decision — translate it: the question is whether *existing* behavior proves the pain, not whether a market exists. The Operating Principles below hold in both contexts; only the vocabulary shifts.
 
-**Phase Detection:** If the goal contains terms like "ideia", "explorar", "brainstorm", "pensar sobre", "faz sentido?", "vale a pena?", or the operator cannot articulate a clear problem statement → suggest Ideation before Specifying.
+**Phase Detection:** If the goal contains terms like "idea", "explore", "brainstorm", "think about", "does it make sense?", "is it worth it?", or the operator cannot articulate a clear problem statement → suggest Ideation before Specifying.
 
 ### I0 — State Transition
 ```
@@ -99,21 +98,21 @@ These shape every response in Ideation mode:
 
 Push on each one until the answer is specific, evidence-based, and uncomfortable.
 
-> **Evidence lives in the project — use it.** Before accepting anecdote, check whether the project exposes its own signal: analytics/telemetry services, usage events, retention/adherence data, support or ticket channels, error logs. If it does, direct the operator there ("what does the usage data say?") instead of accepting "I think users want this." In evolution (1→N) work this is the *primary* demand evidence; in net-new (0→1) work it may not exist yet, and that absence is itself a finding.
+> **Evidence lives in the project — use it.** Before accepting anecdote, check whether the project exposes its own signal: analytics/telemetry services, usage events, retention/engagement data, support or ticket channels, error logs. If it does, direct the operator there ("what does the usage data say?") instead of accepting "I think users want this." In evolution (1→N) work this is the *primary* demand evidence; in net-new (0→1) work it may not exist yet, and that absence is itself a finding.
 
 #### I1: Demand Reality
-**Ask:** "Qual é a evidência mais forte de que alguém realmente quer isso — não 'tem interesse', não 'se cadastrou na waitlist' — mas ficaria genuinamente frustrado se desaparecesse amanhã?"
+**Ask:** "What is the strongest evidence that someone really wants this — not 'is interested', not 'signed up on the waitlist' — but would be genuinely frustrated if it disappeared tomorrow?"
 **Push until you hear:** Specific behavior. Someone paying. Someone expanding usage. Someone who would have to scramble if you vanished.
 **Red flags:** "People say it's interesting." "We got 500 waitlist signups." "VCs are excited about the space."
 **After the answer, check:** Are the key terms defined? Is there evidence of actual pain, or is this a thought experiment? If the framing is imprecise, reframe constructively: "Let me try restating what I think you're actually building: [reframe]. Does that capture it better?"
 
 #### I2: Status Quo
-**Ask:** "O que os usuários fazem AGORA para resolver esse problema — mesmo mal? Quanto isso custa em tempo, dinheiro, ou frustração?"
+**Ask:** "What do users do RIGHT NOW to solve this problem — even poorly? How much does that cost in time, money, or frustration?"
 **Push until you hear:** A specific workflow. Hours spent. Dollars wasted. Tools duct-taped together.
 **Red flags:** "Nothing — there's no solution, that's why the opportunity is so big." If truly nothing exists and no one is doing anything, the problem probably isn't painful enough.
 
 #### I3: Narrowest Wedge
-**Ask:** "Qual é a menor versão possível disso que alguém pagaria dinheiro real para usar — esta semana, não depois de construir a plataforma inteira?"
+**Ask:** "What is the smallest possible version of this that someone would pay real money to use — this week, not after building the entire platform?"
 **Push until you hear:** One feature. One workflow. Something they could ship in days, not months, that someone would pay for.
 **Red flags:** "We need to build the full platform first." "We could strip it down but then it wouldn't be differentiated."
 **Bonus push:** "And if the user didn't have to do anything at all to get value — no login, no integration, no setup — what would that look like?"
@@ -129,28 +128,28 @@ Persist the draft (do NOT rely on chat history — it can be lost to IDE restart
 **Created**: <timestamp>
 **Status**: draft (pre-specifying)
 
-## Premissas Identificadas
-- [ ] Premissa 1: ...
-- [ ] Premissa 2: ...
+## Identified Premises
+- [ ] Premise 1: ...
+- [ ] Premise 2: ...
 
 ## Forcing Questions
 
 ### I1: Demand Reality
-> Pergunta + resposta do operador
-> Push-back aplicado + resposta refinada
+> Question + operator answer
+> Pushback applied + refined answer
 
 ### I2: Status Quo
-> Pergunta + resposta do operador
-> Push-back aplicado + resposta refinada
+> Question + operator answer
+> Pushback applied + refined answer
 
 ### I3: Narrowest Wedge
-> Pergunta + resposta do operador
-> Push-back aplicado + resposta refinada
+> Question + operator answer
+> Pushback applied + refined answer
 
 ## Failure Patterns Identified
 - <any named patterns spotted: "solution in search of a problem", etc.>
 
-## Decisão
+## Decision
 <proceed to specifying | abandon | park>
 
 ## Next Action (the assignment)
@@ -168,7 +167,7 @@ A validated wedge already carries a natural **Work Tier**. Don't make the operat
 If decision == proceed:
   - Estimate the Tier of the wedge (0/1/2) using the Work Tiers table (scope, migration, contract, platforms).
   - Record it in the draft as `**Suggested Tier**: N` (a suggestion, not a lock — S2.5 confirms/corrects).
-  - State the next mode explicitly: "Wedge validated, ~Tier N → next: /devflow specifying (or, if Tier 0, code
+  - State the next mode explicitly: "Wedge validated, ~Tier N → next: /devflow-spec (or, if Tier 0, code
     directly under C1-C5)." Trivial wedges should NOT be forced through full Specifying ceremony.
 ```
 
@@ -177,5 +176,3 @@ This keeps the wedge's "narrowest version" discipline flowing straight into righ
 STOP. Awaiting specifying mode invocation or operator decision. (Per R-065, do NOT auto-advance — surface the suggested next mode, let the operator invoke it.)
 
 ---
-
-<!-- devflow-split:ideation:end -->

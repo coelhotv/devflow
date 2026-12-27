@@ -1,18 +1,17 @@
 ---
 name: devflow-distill
 description: >-
-  Comprime o journal, recomputa os contadores de ciclo de vida, revisa promoção/demoção por top-K e reconcilia os índices contra o state.json. Invocada pelo operador (`/devflow-distill`). Não auto-invocar: escolher o modo é do operador, não do agente (R-065).
+  Compresses the journal, recomputes lifecycle counters, reviews top-K promotion/demotion, and reconciles indexes against state.json. Invoked by the operator (`/devflow-distill`). Do not self-invoke: choosing the mode belongs to the operator, not the agent (R-065).
 compatibility: Designed for Claude Code (or similar products)
 ---
 
-# Modo Distillation do DEVFLOW (D0–D6)
+# DEVFLOW Distillation Mode (D0–D6)
 
-> ⚠️ **Ordem obrigatória.** Se você não leu o `.agent/state.json` nesta sessão, **invoque `/devflow` primeiro** — o núcleo carrega o bootstrap, o HARD STOP e a R-065. Esta skill é um modo do DEVFLOW, não um processo autônomo: ela **lê e escreve o `state.json`**, que é a única transição válida entre modos (contexto herdado não conta).
+> ⚠️ **Mandatory order.** If you have not read `.agent/state.json` in this session, **invoke `/devflow` first** — the core loads bootstrap, HARD STOP, and R-065. This skill is a DEVFLOW mode, not an autonomous process: it **reads and writes `state.json`**, which is the only valid transition between modes (inherited context does not count).
 
-> Referências e scripts vivem na raiz do repositório da skill `devflow`:
-> `~/SKILLS/devflow/references/` e `~/SKILLS/devflow/scripts/`.
+> References and scripts live at the root of the `devflow` skill repository (`<devflow-root>` is the directory where the `devflow` skill is installed):
+> `<devflow-root>/references/` and `<devflow-root>/scripts/`.
 
-<!-- devflow-split:distill:begin -->
 ## Mode: Distillation
 
 **Purpose:** Compress journal entries, refresh the lifecycle counters, and review promotion/demotion within the project. (Cross-project export was RETIRED in 2026-09-04 — see D4.)
@@ -52,13 +51,15 @@ Write compressed archive: memory/journal/archive/YYYY-WXX-WYY.json
 FIRST, refresh the lifecycle counters — the review below is worthless if it reads a frozen field.
 `incident_count`/`last_referenced` are DERIVED from the project's own traces (git log, journal,
 events, measurement files), not hand-maintained:
-  1. Recompute:  the project's counter in read-only mode (dosiq: `recount-memory.mjs --report`)
-  2. Write back: the project's frontmatter writer (dosiq:
-                 `migrate-memory-frontmatter.mjs --lifecycle --apply`)
+  1. Recompute:  run `node <devflow-root>/scripts/recount-memory.mjs --report` in read-only mode
+                 (project-local `scripts/recount-memory.mjs` takes precedence if present)
+  2. Write back: optional project adapter (see `<devflow-root>/references/optional-adapters.md` —
+                 e.g., `scripts/migrate-memory-frontmatter.mjs --lifecycle --apply` if present;
+                 never assume it exists by default)
   3. Verify:     the diff touches ONLY the lifecycle lines, and the schema validator stays green
-                 with those fields TYPED (untyped, a passthrough schema accepts garbage such as
-                 the literal `None` and reports success — dosiq 2026-09-04: typing them exposed
-                 104 files carrying exactly that)
+                 with those fields TYPED (field lesson: an untyped passthrough schema silently
+                 accepts garbage such as literal `None` across many files and reports green;
+                 typing the fields catches it immediately)
 If the project has no such producer, treat both fields as ABSENT and say so in the distillation
 entry — do NOT read the stale number as if it were current. A counter nobody recomputes is worse
 than no counter: it looks like evidence.
@@ -110,22 +111,24 @@ Guardrails:
 ```
 Promotion has a HARD CEILING, not a floor. Rank the memories by the refreshed `incident_count`
 (D2) and take the top-K; the memory that leaves the list is DEMOTED BY THE SAME EVENT that
-promotes the one entering. An absolute threshold is the wrong instrument and the number proves it:
-on dosiq, `incident_count >= 3` would promote 311 of 611 memories (51% of the corpus), which is
-the very inflation this step exists to prevent.
+promotes the one entering. An absolute threshold is the wrong instrument (field lesson: in large
+corpora, even a small floor such as `incident_count >= 3` can qualify roughly half the memories,
+causing the very inflation this step exists to prevent).
 
-  1. Rank + cut:   the project's top-K (dosiq: `recount-memory.mjs --skills-layer --k 12`)
-  2. Diff:         against the always-loaded file (dosiq:
-                   `--skills-layer --k 12 --diff-against CLAUDE.md`) — SUBIR/DESCER in one report
+Note: project-local `scripts/recount-memory.mjs` takes precedence if present; otherwise run `<devflow-root>/scripts/recount-memory.mjs`.
+
+  1. Rank + cut:   `node <devflow-root>/scripts/recount-memory.mjs --skills-layer --k 12`
+  2. Diff:         against the always-loaded file:
+                   `node <devflow-root>/scripts/recount-memory.mjs --skills-layer --k 12 --diff-against CLAUDE.md` — PROMOTE/DEMOTE in one report
   3. Budget check: the ceiling is the reviewer's MEASURED chunk budget, not a number from a paper
-                   (dosiq: `--estimate-bytes --pr N`, which EXECUTES the reviewer in measure mode)
-  4. Second door:  severity (dosiq: `--severity-candidates`) — for the bug that happened ONCE and
+                   (e.g., `--estimate-bytes --pr N` when supported, executing the reviewer in measure mode)
+  4. Second door:  severity (`--severity-candidates` when supported) — for the bug that happened ONCE and
                    still has to be known. Objective criteria only, each backed by a quotable line
                    from the record itself; "this feels serious" is not a criterion.
 
 The implied threshold at the cut is an OBSERVATION (record it with HEAD + date), never an
 acceptance criterion: it MOVES on its own, because every session that cites rules changes the
-counts (dosiq measured 32 → 34 within a single day).
+counts (field observation: the cutoff value can shift within a single day as sessions cite rules).
 
 Editing the always-loaded file is a HUMAN decision — this step produces the report, not the edit.
 ```
@@ -159,20 +162,21 @@ sessions, detection is not fitting the flow — REMOVE the step instead of enfor
 verdict D4 earned below, and this step is built to earn it too if the signal is not real.
 ```
 
-### D4 — Global Export — **RETIRED (2026-09-04, dosiq spec 078 / ADR-097)**
+### D4 — Global Export — **RETIRED (2026-09-04)**
 ```
 The cross-project export step no longer runs, and `synthesis/pending_export.json` is no longer
-produced. Evidence that retired it (measured 2026-09-04):
-  - ~/.devflow/global_base = 616 KB, 133 .md (137 files), EVERY content file last written
-    2026-04-08 — five months write-only (the only newer file is a .DS_Store, written by Finder)
+produced. Field evidence that retired it (2026-09-04):
+  - legacy global export directory (retired) accumulated write-only files for months without
+    ever being read back
   - ZERO read paths: no script in this skill ever reads it; the only references were prose in
     SKILL.md and README.md
-A step that writes something nobody reads is not knowledge management — it is a gate reporting
-success for an operation with no consumer (AP-325 family). D3 now promotes WITHIN the project,
+A step that writes something nobody reads is not knowledge management — it is a dead-write gate
+reporting success for an operation with no consumer. D3 now promotes WITHIN the project,
 where the always-loaded file is the actual consumer.
 
-The directory is LEFT ON DISK for traceability; nothing is deleted. Reviving it requires the thing
-it never had: a reader — plus a decision about how a rule from project A is validated in project B.
+The legacy directory is LEFT ON DISK for traceability; nothing is deleted. Reviving it requires
+the thing it never had: a reader — plus a decision about how a rule from project A is validated
+in project B.
 ```
 
 ### D5 — Autonomous Self-Cleaning (Index Regenerator) — MANDATORY DEEP SCAN
@@ -208,15 +212,16 @@ Steps (in order):
      b. Document the removed CON-NNN in the distillation journal entry
      c. If removal was unintentional, flag for human review
 
-4. SPEC STATUS RECONCILIATION (only if the project has `scripts/specs-board.mjs`; dosiq):
+4. SPEC STATUS RECONCILIATION (optional project adapter — see `<devflow-root>/references/optional-adapters.md`;
+   only run if the project implements `scripts/specs-board.mjs`, never assume it exists by default):
    a. Run `node scripts/specs-board.mjs --check`. Exit 1 = drift: spec.md header `Status` ≠ index
-      row in plans/specs/README.md, Falta/Trava outside the closed vocabulary, or a `superseded`
-      spec cited as a candidate in plans/strategy-2026/ without its successor.
-   b. Fix each ERRO at the source (index wins; header mirrors it — R-275), re-run until 0 erros.
-      Avisos (spec sem spec.md) are informational.
+      row in plans/specs/README.md, Missing/Blocker outside the closed vocabulary, or a `superseded`
+      spec cited as a candidate in strategy docs without its successor.
+   b. Fix each ERROR at the source (index wins; header mirrors it), re-run until 0 errors.
+      Warnings (spec without spec.md) are informational.
    c. Run `node scripts/specs-board.mjs --write` to regenerate plans/specs/STATUS_BOARD.md.
-   d. Commit the moat (plans/ symlinks → dosiq-moat) with the reconciliation.
-   LOG in the journal: specs_check: {erros_before, erros_after}.
+   d. If `plans/` symlinks into a separate spec/planning store, commit the reconciliation there as well.
+   LOG in the journal: specs_check: {errors_before, errors_after}.
 
 5. EMIT reconciliation block in journal entry:
    {
@@ -236,26 +241,27 @@ recurring bug detected in prior distills (PR #559 / AP-161).
 ### D5.5 — Review Cards Sync (when `.agent/memory/review_cards.json` exists)
 ```
 ONLY run when `.agent/memory/review_cards.json` exists in the project (opt-in sidecar; see
-`~/SKILLS/devflow/references/review-cards.md`). Covers all 4 normative classes: R, AP, CON, ADR.
+`<devflow-root>/references/review-cards.md`). Covers all 4 normative classes: R, AP, CON, ADR.
 
 1. Check drift:
-     node ~/SKILLS/devflow/scripts/review-cards.mjs --check --json
+     node <devflow-root>/scripts/review-cards.mjs --check --json
    - If `unhashed` is non-empty (legacy v1 sidecar without `source_hashes`):
-     run `node ~/SKILLS/devflow/scripts/review-cards.mjs --stamp-hashes` (0 LLM calls).
+     run `node <devflow-root>/scripts/review-cards.mjs --stamp-hashes` (0 LLM calls).
 
 2. If `missing`, `stale`, or `orphan` is non-empty:
-     node ~/SKILLS/devflow/scripts/review-cards.mjs --prune --sync
+     node <devflow-root>/scripts/review-cards.mjs --prune --sync
    - Exit 0: all cards synced (Ollama local `gemma4:12b-mlx`, incremental delta only).
    - Exit 3 (Ollama offline):
      - If `len(missing) + len(stale) <= 5`: generate the cards following the JSON schema in
-       `~/SKILLS/devflow/references/review-cards.md` and apply deterministically via:
-         node ~/SKILLS/devflow/scripts/review-cards.mjs --apply-json -
+       `<devflow-root>/references/review-cards.md` and apply deterministically via:
+         node <devflow-root>/scripts/review-cards.mjs --apply-json -
      - If `len(missing) + len(stale) > 5`: do NOT fail silently — record
        `pending_review_cards: [<IDs>]` in the distillation journal entry AND surface it in
        the closing report (D6).
    - Exit 1: report every failed ID + validation error verbatim; keep already-saved cards.
 
-3. Recompile project memory index (only if the project has `scripts/compile-memory-index.mjs`):
+3. Recompile project memory index (optional project adapter — see `<devflow-root>/references/optional-adapters.md`;
+   only run if `scripts/compile-memory-index.mjs` exists in the project, never assume it exists by default):
      node scripts/compile-memory-index.mjs && node scripts/compile-memory-index.mjs --check
 
 4. Record in the distillation journal entry:
@@ -289,13 +295,8 @@ any `pending_review_cards` (e.g., Ollama offline with delta `> 5`), list those I
 does NOT count as surfacing.
 
 > This requirement is not bureaucracy — it is what D4 died for. A step that writes something
-> nobody reads is a gate reporting success for an operation with no consumer (AP-325 family), and
-> `evolution_log.jsonl` is already in that state: 20 entries between 2026-04 and 2026-09, all of
-> them `distillation_complete`, none ever read back. The operator, at the end of a distill, is a
-> reader who actually acts. Land it there or do not build it.
+> nobody reads is a dead-write gate reporting success for an operation with no consumer, and
+> `evolution_log.jsonl` easily drifts into that state if its entries are never read back. The
+> operator, at the end of a distill, is a reader who actually acts. Land it there or do not build it.
 
 STOP. Memory distilled, counters reset.
-
----
-
-<!-- devflow-split:distill:end -->
