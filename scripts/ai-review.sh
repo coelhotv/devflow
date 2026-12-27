@@ -28,10 +28,10 @@
 #     --json-out=PATH  (or RC6_JSON_OUT) where the final verdict JSON is written.
 #                 Default: ${TMPDIR:-/tmp}/rc6-<PR|local>.json. READ THIS FILE, never parse
 #                 stdout: with 2>&1 the log lines and the --post messages share the stream
-#                 (MP-2026-10-11-RC6; dosiq 082 D1 and 101 #878 broke on exactly that).
+#                 (MP-2026-10-11-RC6; real PRs broke on mixed stdout).
 #     RC6_MAX_CHUNKS (default 8) caps engine calls. Past it coverage is PARTIAL and the
 #                 top-risk chunks survive. If the file you care about most was dropped,
-#                 raise the cap BEFORE splitting the PR (dosiq 069 A2 / #971: cap 8 → full).
+#                 raise the cap BEFORE splitting the PR (cap 8 → full in field runs).
 #
 # Env (078/T3.6): RC6_SELECTOR=0 desliga o bloco SELECTED MEMORIES (default 1),
 #     RC6_SELECTOR_LIMIT=N quantas memórias inteiras ele injeta (default 5, é o
@@ -58,7 +58,7 @@ set -euo pipefail
 # ---- @core: funcoes agnosticas de motor (001/F1) ----------------------------
 # Extraidas para scripts/lib/engine-core.sh sem alteracao de comportamento. A versao
 # esperada e citada aqui: core novo sob consumidor velho falha ALTO, nao em silencio.
-ENGINE_CORE_EXPECTED="1.3.0"
+ENGINE_CORE_EXPECTED="1.4.0"
 # shellcheck source=lib/engine-core.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine-core.sh"
 if [ "${ENGINE_CORE_VERSION:-}" != "$ENGINE_CORE_EXPECTED" ]; then
@@ -90,7 +90,7 @@ if [ "$ADAPTIVE_EFFORT_MODE" = 1 ] || { [ "$ADAPTIVE_EFFORT_MODE" = auto ] && [ 
 fi
 PR_MANIFEST_ON="${RC6_PR_MANIFEST:-1}"
 PR_MANIFEST_MAX_LINES="$(rc6_num "${RC6_PR_MANIFEST_MAX_LINES:-}" 60)"
-# .mjs/.cjs entram desde 2026-08-30: eram um ponto cego total do RC6 — 33 arquivos no dosiq,
+# .mjs/.cjs included since 2026-08-30: previously a blind spot for RC6.
 # incluindo .github/scripts/*.cjs, que é a automação que gateia os PRs. Um PR só de .mjs
 # recebia "No code changes" e passava como CLEAN sem uma linha revisada (falso negativo).
 POLYGLOT_ON="${RC6_POLYGLOT:-1}"
@@ -170,7 +170,7 @@ fi
 # ---- resolve the base BRANCH ------------------------------------------------
 # A hardcoded `main` default is WRONG whenever the PR targets an integration
 # branch: the run then reviews a diff that is not the PR's, and says nothing.
-# Measured 3x on dosiq (#756, #772, near-miss #774) => the default was the bug,
+# Measured 3x in field runs => the default was the bug,
 # not the operator. Order of truth: RC6_MAIN (explicit) > the PR's own
 # baseRefName (authoritative — it IS what GitHub will merge into) > `main`.
 if [ -n "$MAIN_BRANCH" ]; then
@@ -185,7 +185,7 @@ fi
 
 # ---- compute diff -----------------------------------------------------------
 # Base against ORIGIN's branch, not the local ref: a stale local ref silently
-# reviews the WRONG diff (bit us on dosiq#756 — the run reviewed the previous
+# reviews the WRONG diff (observed when a run reviewed the previous
 # hotfix). Fall back to the local ref offline.
 git fetch -q origin "$MAIN_BRANCH" 2>/dev/null || log "fetch failed — using LOCAL $MAIN_BRANCH (may be stale)"
 BASE_REF="origin/$MAIN_BRANCH"; git rev-parse -q --verify "$BASE_REF" >/dev/null 2>&1 || BASE_REF="$MAIN_BRANCH"
@@ -483,18 +483,13 @@ KNOWN_PACKS='data_and_schema react_and_ui mobile_and_platform infra_and_deploy p
 map_path_to_packs() {
   local p="$1" hit=0
   case "$p" in apps/mobile/*|*/mobile/*|*.kt|*.kts|*.swift|android/*|*/android/*|ios/*|*/ios/*) echo mobile_and_platform; hit=1 ;; esac
-  case "$p" in server/bot/*|*/notifications/*|*/telegram/*) echo notifications;    hit=1 ;; esac
+  case "$p" in server/bot/*|*/notifications/*|*/webhooks/*|*/bot/*) echo notifications; hit=1 ;; esac
   case "$p" in api/*)                                     echo infra_and_deploy;    hit=1 ;; esac
   case "$p" in .github/workflows/*)                       echo infra_and_deploy; echo tooling_and_build; hit=1 ;; .github/*) echo infra_and_deploy; hit=1 ;; esac
-  # data/schema: schemas, services, generated DB types, and the data-bearing packages.
-  # packages/shared-data + storage were UNMAPPED until 2026-07-23 — a diff touching
-  # only database.types.ts silently tripped the fail-safe (found projecting spec 057).
-  case "$p" in */schemas/*|*Schema.ts|*/services/*|packages/core/*|packages/shared-data/*|packages/storage/*|*database.types.ts|*.sql|*/migrations/*|supabase/*) echo data_and_schema; hit=1 ;; esac
-  case "$p" in packages/design-tokens/*|packages/config/*) echo tooling_and_build; hit=1 ;; esac
+  case "$p" in */schemas/*|*Schema.ts|*/services/*|*/models/*|*/repositories/*|packages/*|*database.types.ts|*.sql|*/migrations/*|supabase/*) echo data_and_schema; hit=1 ;; esac
   case "$p" in *.test.*|*.spec.*|*/__tests__/*|*/__mocks__/*|*Test.kt|*Tests.kt|*Test.swift|*Tests.swift|test_*.py|*/test_*.py|*_test.py) echo process_and_testing; hit=1 ;; esac
   case "$p" in scripts/*|*.config.js|*.config.ts|*/config/*|*.sh)  echo tooling_and_build;   hit=1 ;; esac
-  # UI catch: web features/views/components/hooks and any .tsx not already domain-typed
-  case "$p" in apps/web/src/features/*|apps/web/src/views/*|apps/web/src/shared/*|*.tsx) echo react_and_ui; hit=1 ;; esac
+  case "$p" in */components/*|*/views/*|*/features/*|*/shared/*|*.tsx|*.jsx) echo react_and_ui; hit=1 ;; esac
   [ "$hit" = 1 ] || return 1
 }
 
@@ -541,15 +536,14 @@ filtered_index() {
 PREAMBLE_HEAD="$WORKDIR/preamble_head.txt"
 {
   echo "===== PROJECT CRITICAL RULES (CLAUDE.md — Regras Críticas hoisted; read FIRST) ====="
-  if [ -f "$CLAUDE_MD" ]; then
-    # `f=1` sem reset imprimia da secao critica ate o EOF, e o segundo awk imprime
-    # tudo-menos-a-critica: as secoes DEPOIS dela entravam duas vezes (6.279B de
-    # duplicacao medidos em 2026-09-08 — 19.034B emitidos para um arquivo de 12.602B),
-    # dentro da parcela que o orcamento trata como piso e nunca corta. O `f=0` no
-    # proximo `## ` fecha a secao. `^## ` nao casa `### `, entao subsecao segue dentro.
-    awk '/^## Regras Críticas/{f=1;print;next} f&&/^## /{f=0} f{print}' "$CLAUDE_MD"
+  CRIT_FILE="$CLAUDE_MD"
+  if [ ! -f "$CRIT_FILE" ] && [ -f "$REPO_ROOT/AGENTS.md" ]; then
+    CRIT_FILE="$REPO_ROOT/AGENTS.md"
+  fi
+  if [ -f "$CRIT_FILE" ]; then
+    awk '/^## (Regras Críticas|Critical Rules|Project Rules)/{f=1;print;next} f&&/^## /{f=0} f{print}' "$CRIT_FILE"
     echo; echo "----- (rest of CLAUDE.md, critical section omitted above) -----"
-    awk '/^## Regras Críticas/{f=1;next} f&&/^## /{f=0} !f{print}' "$CLAUDE_MD"
+    awk '/^## (Regras Críticas|Critical Rules|Project Rules)/{f=1;next} f&&/^## /{f=0} !f{print}' "$CRIT_FILE"
   fi
 } > "$PREAMBLE_HEAD"
 
@@ -680,7 +674,7 @@ fi
 
 
 # emit_preamble $1=space-packs("" => whole catalogs) [$2=selected_file] [$3=detail_file].
-# RC6_INDEXES=0 tira os dois índices .md do preâmbulo — é O CORTE que o ADR-097 propõe,
+# RC6_INDEXES=0 removes both .md indexes from the preamble to save context budget,
 # atrás de env var para ser MEDÍVEL e REVERSÍVEL antes de virar default (078/T3.10).
 # Default 1: cortar por padrão sem o A/B seria decidir pelo argumento em vez do número.
 INDEXES="${RC6_INDEXES:-1}"
@@ -760,7 +754,7 @@ PRE_BYTES="$(wc -c < "$PREAMBLE")"
 #
 # A baseline e um artefato VERSIONADO, lido e nunca escrito por este script. Se o gate
 # atualizasse a propria baseline a cada run, ele subiria junto com o que deveria vigiar
-# e jamais poderia falhar — um gate incapaz de reprovar e da familia do AP-325.
+# and could never fail — a gate incapable of failing is a silent no-op.
 # Sem baseline o gate se declara NAO ARMADO e diz como arma-lo; nunca finge vigiar.
 GROWTH_MAX_BPD="$(rc6_num "${RC6_GROWTH_MAX_BPD:-}" 1500)"
 BASELINE_FILE="${RC6_BASELINE_FILE:-$REPO_ROOT/.agent/memory/rc6-preamble-baseline.json}"
@@ -827,7 +821,7 @@ case "$GATE_STATE" in
     ;;
   *)
     # Verdict irreconhecivel (python indisponivel, saida truncada). NAO passa calado:
-    # um gate que nao avaliou e diferente de um gate que aprovou (AP-325/AP-347).
+    # a gate that did not evaluate is different from a gate that passed.
     log "orcamento por taxa: NAO AVALIADO (verdict inesperado: '${GATE_STATE:-<vazio>}') — review SEGUE" ;;
 esac
 
@@ -850,7 +844,7 @@ if [ "$PACK_FILTER" != 0 ]; then
     echo "   Atualize KNOWN_PACKS + map_path_to_packs em ai-review.sh, ou a taxonomia diverge em silêncio." >&2; exit 4; }
 fi
 
-# ---- split the diff into engine-safe chunks (map-reduce — dosiq#757) --------
+# ---- split the diff into engine-safe chunks (map-reduce) --------
 # Above the ~160KB budget agy doesn't fail loudly: it SAMPLES the input. Three
 # runs on the same commit returned three nearly-disjoint finding sets, one with
 # a fabricated critical. Chunking by file keeps EVERY agy call deterministic
@@ -894,7 +888,7 @@ DROPPED_FILES=""
 
 # ---- risk ranking + effort tier classification (spec 056/T040 + C2) ---------
 # Ranker is a versioned file, not a heredoc: it carries a regression corpus
-# (tests/test-rank-chunks.sh) frozen on the dosiq#794 diff. Runs on ALL PRs so
+# (tests/test-rank-chunks.sh) frozen on a real multi-chunk diff. Runs on ALL PRs so
 # C2 can route effort by chunk risk even when NCHUNKS <= MAX_CHUNKS; truncation
 # at the cap remains strictly guarded by [ "$NCHUNKS" -gt "$MAX_CHUNKS" ].
 CHUNK_TIERS_TSV="$WORKDIR/chunk_tiers.tsv"
@@ -1171,7 +1165,7 @@ build_chunk_ctx() { # $1=chunk-index $2=outfile
 }
 
 # ---- reviewer instruction (mirrors SKILL.md §1533) --------------------------
-RC6_LANG="${RC6_LANG:-pt-BR}"
+RC6_LANG="${RC6_LANG:-en}"
 read -r -d '' RC6_INSTRUCTION <<'PROMPT' || true
 You are an INDEPENDENT code auditor. You did NOT write this code and have NO
 context beyond the diff + full files + rule catalogs provided. Do not invent
@@ -1309,7 +1303,7 @@ PASSB_AGY_TIMEOUT="${RC6_AGY_PASSB_TIMEOUT:-${RC6_AGY_TIMEOUT:-10m}}"
 # could report full coverage having reviewed less, with nothing in the log.
 # `snippet` and `severity` are required/enumerated because they are load-bearing
 # downstream: snippet re-anchors the inline comment when `line` drifts
-# (dosiq#768), and an out-of-enum severity was silently coerced to "low" — the
+# and an out-of-enum severity was silently coerced to "low" — the
 # worst possible direction for what might be a critical.
 SCHEMA="$WORKDIR/rc6_schema.json"
 cat > "$SCHEMA" <<'JSON'
@@ -1470,7 +1464,13 @@ fi
 # reasons. Deliberately placed AFTER the MEASURE early-exit: MEASURE exists to
 # cost no engine quota, and a probe is an engine call.
 PROBE_TIMEOUT="${RC6_PROBE_TIMEOUT:-30s}"
-if [ "$HAVE_AGY" = 1 ] && [ "${RC6_SKIP_PROBE:-0}" != 1 ]; then
+_NEED_AGY=0
+if [ -z "${RC6_ENGINE:-}" ] && [ -z "${RC6_PASSA_ENGINE:-}" ] && [ -z "${RC6_PASSB_ENGINE:-}" ]; then
+  _NEED_AGY=1
+elif [ "${RC6_ENGINE:-}" = agy ] || [ "${RC6_PASSA_ENGINE:-}" = agy ] || [ "${RC6_PASSB_ENGINE:-}" = agy ]; then
+  _NEED_AGY=1
+fi
+if [ "$_NEED_AGY" = 1 ] && [ "$HAVE_AGY" = 1 ] && [ "${RC6_SKIP_PROBE:-0}" != 1 ]; then
   PROBE_ARGS=(--sandbox --print-timeout "$PROBE_TIMEOUT" --model "$RC6_AGY_MODEL")
   [ "$AGY_NOSLASH" = 1 ] && PROBE_ARGS+=(--disable-slash-commands)
   if [ "$AGY_SCHEMA" = 1 ]; then
@@ -1490,11 +1490,26 @@ if [ "$HAVE_AGY" = 1 ] && [ "${RC6_SKIP_PROBE:-0}" != 1 ]; then
   fi
 fi
 
+PASSA_ENGINE="${RC6_PASSA_ENGINE:-${RC6_ENGINE:-}}"
+if [ -z "$PASSA_ENGINE" ]; then
+  if [ "$HAVE_AGY" = 1 ]; then PASSA_ENGINE=agy
+  elif [ "$HAVE_CLAUDE" = 1 ]; then PASSA_ENGINE=claude
+  else PASSA_ENGINE="$(pick_default_engine "codex gemini openai" || true)"
+  fi
+fi
+PASSB_ENGINE="${RC6_PASSB_ENGINE:-${RC6_ENGINE:-}}"
+if [ -z "$PASSB_ENGINE" ]; then
+  if [ "$HAVE_CLAUDE" = 1 ]; then PASSB_ENGINE=claude
+  elif [ "$HAVE_AGY" = 1 ]; then PASSB_ENGINE=agy
+  else PASSB_ENGINE="$(pick_default_engine "codex gemini openai" || true)"
+  fi
+fi
+
 OUTS=(); ENGINES=()
 
 # ---- cobertura por passe + resiliencia (spec 003) ----------------------------
 # Antes, `chunks_reviewed` era o numero de chunks SELECIONADOS e nao o de REVISADOS: com 3 de
-# 4 chunks do pass A mortos por 503, o JSON saiu `partial:false` (dosiq#835, AP-325 dentro da
+# 4 chunks of pass A died on 503, yet JSON emitted `partial:false` (silent false green).
 # ferramenta de review). Agora cada chunk de cada passe deixa UMA linha no coverage.tsv com o
 # desfecho, e o merge deriva a cobertura dali — nunca do que foi planejado.
 #   colunas: pass  chunk-id  ok|deferred|failed  classe  tentativas  retried  fallback  truncated
@@ -1613,7 +1628,7 @@ second_round() {
 # be the normal review, not an experiment's union.
 AB_MODE="${RC6_AB:-auto}"
 AB_MIN_PACKS="${RC6_AB_MIN_PACKS:-3}"
-AB_LOG="${RC6_AB_LOG:-$REPO_ROOT/plans/specs/034-gemini-sunset/measurement.md}"
+AB_LOG="${RC6_AB_LOG:-$REPO_ROOT/.agent/reviews/ab-measurement.md}"
 AB_ARMED=0; AB_SKIP=""
 
 
@@ -1686,7 +1701,7 @@ fi
 AB_T0="$(date +%s)"
 
 # Pass A — agy generalist (CRITICAL + footguns), one engine call PER CHUNK so
-# every call stays under the empirical budget (dosiq#757: over-budget runs are
+# every call stays under the empirical budget (over-budget runs are
 # non-deterministic — re-running for "confirmation" burns quota for noise).
 for i in "${CHUNK_IDS[@]}"; do
   build_chunk_ctx "$i" "$WORKDIR/ctxA_$i.txt"
@@ -1699,18 +1714,22 @@ for i in "${CHUNK_IDS[@]}"; do
   if [ "$PAYLOAD_BYTES" -gt "$CTX_TOTAL_MAX" ]; then
     log "⚠️ chunk $((i+1))/$NPLANNED payload ${PAYLOAD_BYTES}B > ${CTX_TOTAL_MAX}B — result is ADVISORY (oversized single file)"
   fi
-  if [ "$HAVE_AGY" = 1 ]; then
+  if [ "$PASSA_ENGINE" = agy ] && [ "$HAVE_AGY" = 1 ]; then
     review_chunk A "$i" "$WORKDIR/promptA_$i.txt" "$WORKDIR/outA_$i.json" "agy, ${PAYLOAD_BYTES}B" 1 agy || true
-  elif [ "$HAVE_CLAUDE" = 1 ]; then
+  elif [ "$PASSA_ENGINE" = claude ] && [ "$HAVE_CLAUDE" = 1 ]; then
     review_chunk A "$i" "$WORKDIR/promptA_$i.txt" "$WORKDIR/outA_$i.json" "claude fallback, ${PAYLOAD_BYTES}B" 1 claude || true
+  elif [ -n "$PASSA_ENGINE" ] && provider_available "$PASSA_ENGINE"; then
+    review_chunk A "$i" "$WORKDIR/promptA_$i.txt" "$WORKDIR/outA_$i.json" "$PASSA_ENGINE, ${PAYLOAD_BYTES}B" 1 "$PASSA_ENGINE" || true
   else
     log "pass A chunk $((i+1))/$NPLANNED skipped — agy indisponível (ausente do PATH ou reprovado no probe)"
   fi
 done
-if [ "$HAVE_AGY" = 1 ]; then
+if [ "$PASSA_ENGINE" = agy ] && [ "$HAVE_AGY" = 1 ]; then
   second_round A "$WORKDIR/promptA" "$WORKDIR/outA" agy agy
-elif [ "$HAVE_CLAUDE" = 1 ]; then
+elif [ "$PASSA_ENGINE" = claude ] && [ "$HAVE_CLAUDE" = 1 ]; then
   second_round A "$WORKDIR/promptA" "$WORKDIR/outA" "claude fallback" claude
+elif [ -n "$PASSA_ENGINE" ] && provider_available "$PASSA_ENGINE"; then
+  second_round A "$WORKDIR/promptA" "$WORKDIR/outA" "$PASSA_ENGINE" "$PASSA_ENGINE"
 fi
 
 # ---- A/B: the paired filtered run (only when the baseline found something) --
@@ -1948,7 +1967,16 @@ PYU
   build_prompt "$PASSB_FOCUS" "$CTXB" "$WORKDIR/promptB.txt"
   build_engine_args "$SCHEMA_B"
   RC6_STATUS_PASS=B; RC6_STATUS_CHUNK=full
-  if [ "$HAVE_CLAUDE" = 1 ] && run_engine_resilient claude "$WORKDIR/promptB.txt" "$WORKDIR/outB.json" 0 B; then
+  if [ "$PASSB_ENGINE" != claude ] && [ "$PASSB_ENGINE" != agy ] && [ -n "$PASSB_ENGINE" ] && provider_available "$PASSB_ENGINE"; then
+    if run_engine_resilient "$PASSB_ENGINE" "$WORKDIR/promptB.txt" "$WORKDIR/outB.json" 0 B; then
+      OUTS+=("$WORKDIR/outB.json"); ENGINES+=("$PASSB_ENGINE")
+      for i in "${CHUNK_IDS[@]}"; do cov_mark B "$i" ok ok; done
+      log "pass B ($PASSB_ENGINE, full-context $(wc -c < "$WORKDIR/promptB.txt")B) ok"
+    else
+      for i in "${CHUNK_IDS[@]}"; do cov_mark B "$i" failed "${ENGINE_LAST_CLASS:-fatal}"; done
+      log "pass B ($PASSB_ENGINE) FAILED — $(engine_err_hint "$PASSB_ENGINE")"
+    fi
+  elif [ "$HAVE_CLAUDE" = 1 ] && run_engine_resilient claude "$WORKDIR/promptB.txt" "$WORKDIR/outB.json" 0 B; then
     OUTS+=("$WORKDIR/outB.json"); ENGINES+=("claude")
     # Uma chamada full-context cobre TODOS os chunks selecionados.
     for i in "${CHUNK_IDS[@]}"; do cov_mark B "$i" ok ok; done
@@ -1978,7 +2006,7 @@ fi
 
 # ---- VERDICT (spec 003/PO-3) --------------------------------------------------
 # UMA linha, a ultima do stderr, que diz o mesmo que o `coverage` do JSON. Existe porque o
-# agente do dosiq#835 teve de arbitrar entre um stderr que dizia "3 chunks FAILED" e um JSON
+# an agent had to arbitrate between stderr saying "3 chunks FAILED" and a JSON
 # que dizia `partial:false`, e so acertou por ler os dois. Quem le esta linha nao precisa.
 # shellcheck disable=SC2034  # RC6_STATUS_* e lida pelo rc6_status do @core
 rc6_verdict() { # $1=merged.json (vazio = revisao nao aconteceu)
@@ -2466,7 +2494,7 @@ _write_json_0600(post_meta_path, {
 
 # ---- snippet anchoring (adapted from open-code-review's re_location, Apache-2.0)
 # The model's `line` drifts; GitHub then rejects the comment ("line must be part of
-# the diff") and the retry loop used to silently drop the finding (dosiq#768).
+# the diff") and the retry loop used to silently drop the finding.
 # The `snippet` it quoted is far more reliable, so re-derive the RIGHT-side line by
 # locating that snippet among the file's ADDED/context lines.
 def build_line_index(path):
@@ -2744,14 +2772,14 @@ def is_rate_limited(err):
     e = (err or "").lower()
     return ("403" in e or "429" in e) and ("rate limit" in e or "abuse" in e or "secondary" in e)
 
-# Two DIFFERENT failure modes, two different reactions (dosiq#768):
+# Two DIFFERENT failure modes, two different reactions:
 #  - invalid line (422): GitHub rejects one comment -> drop it and retry (original behavior).
 #  - rate limit (403 secondary): the request itself was refused. Dropping comments is WRONG —
 #    the old loop stripped every finding one-by-one while hammering a limited endpoint, then
 #    exited 1 with the whole review lost. Back off, then persist the JSON so nothing is thrown away.
 #  - 422 with NO inline comment left (body-only review): there is no "bad line" to drop, so the old
 #    code exited 1 on the FIRST failure, with the verdict unpublished and the reason invisible
-#    (dosiq#974: `gh: Unprocessable Entity (HTTP 422)`, not reproducible minutes later). Now: show
+#    (e.g. `gh: Unprocessable Entity (HTTP 422)`, not reproducible minutes later). Now: show
 #    the real reason, retry with backoff (RC6_POST_RETRIES/RC6_POST_BACKOFF), then fall back to a
 #    plain PR comment with the same body; only if that fails too, preserve the verdict and exit 1.
 attempts = 0
@@ -2761,7 +2789,7 @@ POST_BACKOFF = int(os.environ.get("RC6_POST_BACKOFF", "5"))
 
 def gh_error_detail(p):
     """`gh api` prints the short line on stderr but the REAL reason (message + validation
-    errors) as a JSON body on STDOUT. Logging only stderr hid the cause of dosiq#974."""
+    errors) as a JSON body on STDOUT. Logging only stderr hid the cause of HTTP 422 errors."""
     parts = [(p.stderr or "").strip()]
     out = (p.stdout or "").strip()
     if out:
@@ -2841,7 +2869,7 @@ now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 # --- 080/T002: USO = os IDs de memoria citados no campo `rule` dos findings ---
 # O campo ja e obrigatorio no schema (:815) e era descartado junto do WORKDIR.
 # O padrao e DELIBERADAMENTE identico ao RULE_ID_RE de scripts/mine-rule-corpus.mjs
-# no dosiq (/\b(?:R|AP)-\d{3}\b): os dois lados sao comparados no A/B de uso, e um
+# (/\b(?:R|AP)-\d{3}\b): both sides are compared in the usage A/B, and a
 # lado que aceite o que o outro rejeita fabrica par fantasma (AP-346 — alargar um
 # lado de um par de padroes que precisam concordar).
 # Limite declarado: IDs legados (R-025-1, AP-SL01, AP-LOG-001) nao casam em NENHUM
@@ -2858,7 +2886,7 @@ rules_cited = sorted({m for f in findings
 # morrer aqui trocaria "review entregue, registro perdido" por "review entregue e
 # o script falhou", que e pior para quem le o exit code. A falha e engolida, mas
 # NAO e silenciosa: a unica saida positiva e impressa DENTRO de _persist(), depois
-# das escritas — nunca ha "sucesso" de operacao que nao ocorreu (AP-325).
+# of writes — never report "success" for an operation that did not happen.
 _written = []   # o que EFETIVAMENTE chegou ao disco, para a mensagem de falha nao mentir
 def _persist():
     ep = os.path.join(root, ".agent/memory/events.jsonl")

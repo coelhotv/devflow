@@ -29,7 +29,7 @@
 # -----------------------------------------------------------------------------
 set -euo pipefail
 
-ENGINE_CORE_EXPECTED="1.3.0"
+ENGINE_CORE_EXPECTED="1.4.0"
 # shellcheck source=lib/engine-core.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine-core.sh"
 if [ "${ENGINE_CORE_VERSION:-}" != "$ENGINE_CORE_EXPECTED" ]; then
@@ -101,7 +101,7 @@ egress_guard "$CTX" all "cat ${TARGETS[*]} ${REFS[*]:-}" || exit $?
 # ---- C6: grounding limitado (CLAUDE.md critico + CON/ADR citados, <= 150KB) ----
 SO_GROUNDING="${RC6_SO_GROUNDING:-1}"
 CTX_TOTAL_MAX="${RC6_CTX_TOTAL_MAX:-150000}"
-RC6_LANG="${RC6_LANG:-pt-BR}"
+RC6_LANG="${RC6_LANG:-en}"
 GROUNDING="$WORKDIR/grounding.md"
 : > "$GROUNDING"
 if [ "$SO_GROUNDING" = 1 ]; then
@@ -136,14 +136,19 @@ if headroom <= 512:
 parts = []
 used = 0
 
-# 1. CLAUDE.md critical rules section (capped at 16KB / headroom)
+# 1. CLAUDE.md / AGENTS.md critical rules section (capped at 16KB / headroom)
+CRIT_HEADERS = ("## Regras Críticas", "## Critical Rules", "## Project Rules")
 claude_p = os.path.join(repo_root, "CLAUDE.md")
+if not os.path.isfile(claude_p):
+    alt_p = os.path.join(repo_root, "AGENTS.md")
+    if os.path.isfile(alt_p):
+        claude_p = alt_p
 if os.path.isfile(claude_p):
     cl_lines = open(claude_p, encoding="utf-8", errors="replace").read().splitlines(keepends=True)
     crit = []
     in_crit = False
     for ln in cl_lines:
-        if ln.startswith("## Regras Críticas"):
+        if ln.startswith(CRIT_HEADERS):
             in_crit = True
             crit.append(ln)
             continue
@@ -324,11 +329,8 @@ PY
 }
 
 ENGINE=""; OUTJ="$WORKDIR/out.json"; SO_TRUNCATED=0
-for eng in agy claude; do
-  if [ "$eng" = agy ] && [ "$HAVE_AGY" != 1 ]; then continue; fi
-  if [ "$eng" = claude ] && [ "$HAVE_CLAUDE" != 1 ]; then continue; fi
-  # (003) retry de erro transitorio + modelo alternativo do agy, pelo @core 1.2.0. A troca
-  # agy -> claude abaixo CONTINUA: aqui ha uma voz so, nao ha independencia a contar (FR-012).
+for eng in ${RC6_ENGINE:-agy claude codex gemini openai}; do
+  provider_available "$eng" || continue
   if run_engine_resilient "$eng" "$PROMPT" "$OUTJ" 1 so && valid "$OUTJ"; then
     ENGINE="$eng"; SO_TRUNCATED="${ENGINE_LAST_TRUNCATED:-0}"; break
   fi

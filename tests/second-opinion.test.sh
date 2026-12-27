@@ -156,8 +156,11 @@ if [ "$WANT_ALL" = 1 ]; then
     && ! grep -q '\[CON-099\]' "$T/prompt.txt" && ! grep -q 'Ignore this section' "$T/prompt.txt" \
     && ok "grounding: injeta Regras Críticas + CON-048 + ADR-130 e omite CON-099" \
     || bad "grounding incorreto em prompt.txt"
+  grep -q 'write "summary", "issue", and "suggestion" in en ' "$T/prompt.txt" \
+    && ok "RC6_LANG: diretiva en presente por default" || bad "RC6_LANG en default ausente"
+  RC6_LANG=pt-BR run bash "$SO" --artifact spec --spec-dir "$SDC" --tier2
   grep -q 'write "summary", "issue", and "suggestion" in pt-BR' "$T/prompt.txt" \
-    && ok "RC6_LANG: diretiva pt-BR presente por default" || bad "RC6_LANG ausente"
+    && ok "RC6_LANG: override RC6_LANG=pt-BR refletido no prompt" || bad "RC6_LANG=pt-BR override ausente"
   grep -q 'model=gemini-4-neon-high timeout=10m' "$T/agy.argv" \
     && ok "--tier2: usa gemini-4-neon-high e timeout=10m" || bad "--tier2 argv=$(cat "$T/agy.argv")"
   [ "$(jq_py 'd["truncated"]')" = False ] && ok "truncated=false em run normal" || bad "truncated=$(jq_py 'd.get("truncated")')"

@@ -53,7 +53,7 @@
 # Uso:  source "$(dirname "${BASH_SOURCE[0]}")/lib/engine-core.sh"
 
 # shellcheck disable=SC2034  # lido pelo consumidor apos o source — este e o contrato
-ENGINE_CORE_VERSION="1.3.0"
+ENGINE_CORE_VERSION="1.4.0"
 
 
 log() { printf '\033[2m[rc6]\033[0m %s\n' "$*" >&2; }
@@ -62,7 +62,7 @@ log() { printf '\033[2m[rc6]\033[0m %s\n' "$*" >&2; }
 # cortam BYTES: numa linha em português o corte cai no meio de um multibyte e deixa
 # um \xc3 órfão ("transação" -> "transa\xc3"). O preâmbulo inteiro vira UTF-8
 # inválido e o `agy` REJEITA o payload em 0s, com status ERROR e stderr VAZIO —
-# diagnosticado no PR dosiq#798, onde parecia falha de motor/quota/sandbox. O
+# diagnosticado em PR real com português, onde parecia falha de motor/quota/sandbox. O
 # `claude` tolera, então a quebra só aparecia como "agy morreu" (Pass B cobria).
 # `errors=replace` também blinda contra lixo já presente num índice.
 clamp_lines() { # $1=file — trunca cada linha em $IDX_LINE_MAX CARACTERES
@@ -143,6 +143,40 @@ if eng == "claude":
     ok = r.get("subtype") == "success" and not r.get("is_error")
     text = r.get("result")
     why = r.get("subtype") or r.get("stop_reason") or "unknown"
+elif eng == "openai":
+    r = d if isinstance(d, dict) else {}
+    if r.get("error"):
+        err = r.get("error")
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        print("engine reported failure: %s" % msg, file=sys.stderr); sys.exit(1)
+    choices = r.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        print("no choices in openai envelope", file=sys.stderr); sys.exit(1)
+    msg = choices[0].get("message") or {}
+    text = msg.get("content") or ""
+    ok = True
+    why = "ok"
+elif eng in ("codex", "gemini"):
+    if isinstance(d, dict) and "findings" in d:
+        r = {"structured_output": d, "status": "SUCCESS"}
+        ok = True
+        text = ""
+        why = "ok"
+    elif isinstance(d, dict):
+        r = d
+        if r.get("error") or r.get("is_error") or (r.get("status") not in (None, "SUCCESS", "success", "ok")):
+            ok = False
+            why = r.get("error") or r.get("status") or "unknown"
+            text = ""
+        else:
+            ok = True
+            why = "ok"
+            text = r.get("response") or r.get("result") or r.get("text") or r.get("output") or ""
+    else:
+        r = {}
+        ok = False
+        why = "non-object envelope"
+        text = ""
 else:
     r = d if isinstance(d, dict) else {}
     ok = r.get("status") == "SUCCESS"
@@ -180,8 +214,8 @@ json.dump(obj, open(dst, "w"), ensure_ascii=False)
 u = r.get("usage") or {}
 if isinstance(u, dict) and u:
     import os
-    ins = u.get("input_tokens", "?")
-    outs = u.get("output_tokens", "?")
+    ins = u.get("input_tokens", u.get("prompt_tokens", "?"))
+    outs = u.get("output_tokens", u.get("completion_tokens", "?"))
     think = u.get("thinking_tokens")
     cache = u.get("cache_read_tokens", u.get("cache_read_input_tokens"))
     turns = r.get("num_turns")
@@ -259,6 +293,88 @@ run_engine() {
         run_bounded "$PASSB_TIMEOUT" claude "${CLAUDE_ARGS[@]}" -p \
           < "$pf" > "$out" 2>"$WORKDIR/claude.err" || return 1
       fi ;;
+    codex)
+      local codex_args=(exec --skip-git-repo-check)
+      [ -n "${RC6_CODEX_MODEL:-}" ] && codex_args+=(--model "$RC6_CODEX_MODEL")
+      if [ "${ENGINE_SCHEMA_FILE:-}" = "/dev/null" ]; then
+        run_bounded "$PASSB_TIMEOUT" codex "${codex_args[@]}" - \
+          < "$pf" > "$out" 2>"$WORKDIR/codex.err" || return 1
+      else
+        run_bounded "$PASSB_TIMEOUT" codex "${codex_args[@]}" - \
+          < "$pf" > "$raw" 2>"$WORKDIR/codex.err" || return 1
+        local usage_codex
+        usage_codex="$(unwrap_structured codex "$raw" "$out" 2>>"$WORKDIR/codex.err")" || return 1
+        [ -n "$usage_codex" ] && log "  codex usage: $usage_codex"
+      fi ;;
+    gemini)
+      local gemini_args=() free_text=0
+      [ "${ENGINE_SCHEMA_FILE:-}" = "/dev/null" ] && free_text=1
+      [ -n "${RC6_GEMINI_MODEL:-}" ] && gemini_args+=(--model "$RC6_GEMINI_MODEL")
+      if [ "$free_text" = 1 ]; then
+        run_bounded "$PASSB_TIMEOUT" gemini ${gemini_args[@]+"${gemini_args[@]}"} -p "$(cat "$pf")" \
+          < /dev/null > "$out" 2>"$WORKDIR/gemini.err" || return 1
+      else
+        [ "${GEMINI_JSON:-0}" = 1 ] && gemini_args+=(--output-format json)
+        run_bounded "$PASSB_TIMEOUT" gemini ${gemini_args[@]+"${gemini_args[@]}"} -p "$(cat "$pf")" \
+          < /dev/null > "$raw" 2>"$WORKDIR/gemini.err" || return 1
+        local usage_gemini
+        usage_gemini="$(unwrap_structured gemini "$raw" "$out" 2>>"$WORKDIR/gemini.err")" || return 1
+        [ -n "$usage_gemini" ] && log "  gemini usage: $usage_gemini"
+      fi ;;
+    openai)
+      local oai_free=0
+      [ "${ENGINE_SCHEMA_FILE:-}" = "/dev/null" ] && oai_free=1
+      run_bounded "$PASSB_TIMEOUT" python3 - "$pf" "$raw" "$PASSB_TIMEOUT" "$oai_free" <<'PYOAI' 2>"$WORKDIR/openai.err" || return 1
+import json, os, sys, urllib.error, urllib.request
+pf, raw_out, timeout_arg, free_arg = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+free_text = (free_arg == "1")
+base = os.environ.get("RC6_LLM_BASE_URL", "").rstrip("/")
+if not base:
+    print("RC6_LLM_BASE_URL not set", file=sys.stderr); sys.exit(1)
+url = base + "/chat/completions"
+model = os.environ.get("RC6_LLM_MODEL", "gpt-4o-mini")
+api_key = os.environ.get("RC6_LLM_API_KEY", "")
+timeout_s = float(timeout_arg or "480")
+prompt = open(pf, encoding="utf-8", errors="replace").read()
+body_obj = {
+    "model": model,
+    "messages": [{"role": "user", "content": prompt}],
+    "temperature": 0,
+}
+if not free_text:
+    body_obj["response_format"] = {"type": "json_object"}
+payload = json.dumps(body_obj).encode("utf-8")
+headers = {"Content-Type": "application/json"}
+if api_key:
+    headers["Authorization"] = f"Bearer {api_key}"
+req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+try:
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        data = resp.read().decode("utf-8", errors="replace")
+    open(raw_out, "w", encoding="utf-8").write(data)
+except urllib.error.HTTPError as e:
+    body = e.read().decode("utf-8", errors="replace")[:300]
+    print(f"HTTP code {e.code}: {body}", file=sys.stderr)
+    sys.exit(1)
+except Exception as e:
+    print(f"network error: {e}", file=sys.stderr)
+    sys.exit(1)
+PYOAI
+      if [ "$oai_free" = 1 ]; then
+        python3 - "$raw" "$out" <<'PYOAITXT' 2>>"$WORKDIR/openai.err" || return 1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+choices = d.get("choices") or []
+if not choices or not isinstance(choices[0], dict):
+    print("no choices in openai envelope", file=sys.stderr); sys.exit(1)
+content = (choices[0].get("message") or {}).get("content") or ""
+open(sys.argv[2], "w", encoding="utf-8").write(content)
+PYOAITXT
+      else
+        local usage_oai
+        usage_oai="$(unwrap_structured openai "$raw" "$out" 2>>"$WORKDIR/openai.err")" || return 1
+        [ -n "$usage_oai" ] && log "  openai usage: $usage_oai"
+      fi ;;
   esac
   # exit 0 with empty/whitespace output = engine degraded, not success
   [ -s "$out" ] && grep -q '[^[:space:]]' "$out"
@@ -268,7 +384,7 @@ run_engine() {
 # Sem isto, "unavailable/failed" cobre indistintamente: binário ausente, quota
 # estourada, hang morto pelo guard e erro de invocação — e o WORKDIR é apagado no
 # EXIT, então a evidência morre junto. Diagnosticar exigia reexecutar o script com o
-# trap desarmado (foi o que custou 3 runs no PR dosiq#782, onde a causa real era o
+# trap desarmado (foi o que custou 3 runs num PR onde a causa real era o
 # stdin comido pelo `&` e nada no log apontava para lá).
 engine_err_hint() { # $1=engine
   local ef="$WORKDIR/$1.err"
@@ -326,7 +442,39 @@ probe_engines() {
     case "$help" in *--no-session-persistence*) CLAUDE_NOPERSIST=1 ;; esac
     [ "$CLAUDE_SCHEMA" = 0 ] && log "claude sem --json-schema — usando invocação legada em texto"
   fi
+  # (1.4.0) Optional pluggable providers (silent when unused to preserve baseline stderr)
+  HAVE_CODEX=0;  [ "${RC6_ENGINE_CODEX:-1}" != 0 ]  && command -v codex  >/dev/null 2>&1 && HAVE_CODEX=1
+  HAVE_GEMINI=0; [ "${RC6_ENGINE_GEMINI:-1}" != 0 ] && command -v gemini >/dev/null 2>&1 && HAVE_GEMINI=1
+  GEMINI_JSON=0
+  if [ "$HAVE_GEMINI" = 1 ]; then
+    help="$(gemini --help 2>&1 || true)"
+    case "$help" in *--output-format*) GEMINI_JSON=1 ;; esac
+  fi
+  HAVE_OPENAI=0
+  [ "${RC6_ENGINE_OPENAI:-1}" != 0 ] && [ -n "${RC6_LLM_BASE_URL:-}" ] && HAVE_OPENAI=1
   return 0
+}
+
+provider_available() {
+  case "$1" in
+    agy)    [ "${HAVE_AGY:-0}" = 1 ] ;;
+    claude) [ "${HAVE_CLAUDE:-0}" = 1 ] ;;
+    codex)  [ "${HAVE_CODEX:-0}" = 1 ] ;;
+    gemini) [ "${HAVE_GEMINI:-0}" = 1 ] ;;
+    openai) [ "${HAVE_OPENAI:-0}" = 1 ] ;;
+    *)      return 1 ;;
+  esac
+}
+
+pick_default_engine() {
+  local order="${1:-agy claude codex gemini openai}" e
+  for e in $order; do
+    if provider_available "$e"; then
+      echo "$e"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # ---- (1.1.0) engine argv: $1=schema-file ------------------------------------
@@ -341,6 +489,7 @@ probe_engines() {
 # (no duplicate project payload) AND stronger independence (SC-007).
 build_engine_args() {
   local schema="$1"
+  ENGINE_SCHEMA_FILE="$schema"
   AGY_ARGS=(--sandbox --print-timeout "$AGY_TIMEOUT" --model "$RC6_AGY_MODEL")
   [ "$AGY_NOSLASH" = 1 ] && AGY_ARGS+=(--disable-slash-commands)
   [ "$AGY_SCHEMA"  = 1 ] && AGY_ARGS+=(--output-format json --json-schema "$schema")
@@ -385,7 +534,7 @@ egress_guard() {
 }
 
 # ---- (1.2.0) resiliencia do motor (spec 003) ---------------------------------
-# POR QUE: um 503 "no capacity" do pool do MODELO (dosiq#835) passa em minutos, mas o RC6
+# POR QUE: um 503 "no capacity" do pool do MODELO passa em minutos, mas o RC6
 # rodava cada chunk uma vez so — 3 de 4 chunks perdidos por um pico. E o 503 chega DENTRO do
 # envelope (status != SUCCESS, texto no campo `error`), nao no stderr do CLI: o classificador
 # le o arquivo de erro da tentativa, onde o unwrap_structured tambem escreve (achado E1).

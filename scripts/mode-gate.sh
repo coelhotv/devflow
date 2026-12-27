@@ -99,9 +99,10 @@ SKILL_MODES = {
     "devflow-spec":      {"specifying"},
     "devflow-plan":      {"planning"},
     "devflow-code":      {"coding", "reviewing"},
+    "devflow-review":    {"reviewing"},
     "devflow-ceremony":  {"ceremony"},
     "devflow-distill":   {"distillation"},
-    "devflow":           None,  # nucleo: qualquer modo
+    "devflow":           None,  # core: any mode
 }
 
 try:
@@ -118,7 +119,12 @@ if not isinstance(session, dict):
 skill = os.environ.get("SKILL", "")
 to_mode = os.environ.get("TO_MODE", "")
 mode = session.get("mode")
-checks = {"mode": mode, "to": to_mode or None, "skill": skill or None}
+flow = session.get("flow") or "strict"
+tier = session.get("tier")
+checks = {"mode": mode, "to": to_mode or None, "skill": skill or None, "flow": flow, "tier": tier}
+
+if flow not in ("strict", "vibe-safe"):
+    print("DEGRADED unknown_flow"); sys.exit(0)
 
 # 1. bootstrap
 gates = state.get("quality_gates")
@@ -127,17 +133,19 @@ if not isinstance(gates, dict) or not gates.get("index_loaded_at"):
     sys.exit(0)
 checks["index_loaded_at"] = gates.get("index_loaded_at")
 
-# 2. coerencia skill <-> modo
+# 2. coherence skill <-> mode
 if skill:
     allowed = SKILL_MODES.get(skill, "UNKNOWN")
     if allowed == "UNKNOWN":
         print("DEGRADED unknown_skill"); sys.exit(0)
+    if flow == "vibe-safe" and tier == 1 and skill == "devflow-code":
+        allowed = {"specifying", "planning", "coding", "reviewing"}
     target = to_mode or mode
     if allowed is not None and target and target not in allowed:
         print("VIOLATION skill_mode_mismatch: %s nao opera no modo %s" % (skill, target))
         sys.exit(0)
 
-# 4. spec_dir declarado existe
+# 4. declared spec_dir exists
 spec_dir = session.get("spec_dir")
 if spec_dir:
     checks["spec_dir"] = spec_dir
@@ -161,13 +169,17 @@ case "$VERDICT" in
   *)         emit true "" "DEGRADED:helper_contract" '{"skipped":true}' ;;
 esac
 
-# ---- checagem 3: POs abertas ao sair de coding/reviewing --------------------
+# ---- check 3: open POs when leaving coding/reviewing -------------------------
 SPEC_DIR="$(printf '%s' "$CHECKS" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("spec_dir") or "")' 2>/dev/null)" || SPEC_DIR=""
 CUR_MODE="$(printf '%s' "$CHECKS" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("mode") or "")' 2>/dev/null)" || CUR_MODE=""
+CUR_FLOW="$(printf '%s' "$CHECKS" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("flow") or "strict")' 2>/dev/null)" || CUR_FLOW="strict"
+CUR_TIER="$(printf '%s' "$CHECKS" | python3 -c 'import json,sys; t=json.load(sys.stdin).get("tier"); print("" if t is None else t)' 2>/dev/null)" || CUR_TIER=""
 
 case "$CUR_MODE" in
   coding|reviewing)
-    if [ -z "$SPEC_DIR" ] || [ ! -d "$SPEC_DIR" ]; then
+    if [ "$CUR_FLOW" = "vibe-safe" ] && [ "$CUR_TIER" = "0" ]; then
+      : # Tier 0 in vibe-safe skips PO scan
+    elif [ -z "$SPEC_DIR" ] || [ ! -d "$SPEC_DIR" ]; then
       add_mark "DEGRADED:po_scan_no_spec_dir"
     else
       OPEN_COUNT="$(grep -rc '^status:[[:space:]]*\[ \][[:space:]]*open' "$SPEC_DIR" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')"

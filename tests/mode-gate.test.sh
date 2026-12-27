@@ -87,6 +87,66 @@ else
   check "núcleo /devflow opera em qualquer modo" true "$($GATE --state "$TMP/core.json" --skill devflow --to distillation)"
 
   check "stdin em vez de --state" true "$(cat "$TMP/happy.json" | $GATE --skill devflow-code --to coding)"
+
+  # ---- Wave 3 T3.3: devflow-review + flow/tier + unknown flow ----
+  mk_state_flow() { # $1=file $2=mode $3=spec_dir $4=loaded(1|0) $5=flow $6=tier(empty|0|1|2)
+    local gates='"quality_gates": {"index_loaded_at": "2026-09-19T10:00:00Z"}'
+    [ "$4" = "0" ] && gates='"quality_gates": {}'
+    local tier_kv=""
+    [ -n "${6:-}" ] && tier_kv=", \"tier\": $6"
+    cat > "$1" <<JSON
+{"project": "t", $gates,
+ "session": {"mode": "$2", "status": "$2", "spec_dir": "$3", "flow": "$5"$tier_kv}}
+JSON
+  }
+  json_py() { printf '%s' "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); print($2)" 2>/dev/null; }
+
+  mk_state "$TMP/rev_ok.json" reviewing "" 1
+  check "devflow-review permitido em mode=reviewing" true "$($GATE --state "$TMP/rev_ok.json" --skill devflow-review --to reviewing)"
+
+  mk_state "$TMP/rev_bad.json" coding "" 1
+  rev_bad_out="$($GATE --state "$TMP/rev_bad.json" --skill devflow-review)"
+  check "devflow-review rejeitado em mode=coding" false "$rev_bad_out"
+  if [[ "$(json_py "$rev_bad_out" 'd.get("reason") or ""')" == *"skill_mode_mismatch"* ]]; then
+    PASS=$((PASS+1)); printf '  ok   devflow-review em coding traz reason=skill_mode_mismatch\n'
+  else
+    FAIL=$((FAIL+1)); printf '  FAIL devflow-review em coding sem skill_mode_mismatch: %s\n' "$rev_bad_out"
+  fi
+
+  mk_state_flow "$TMP/vs_t0.json" coding "" 1 "vibe-safe" 0
+  vs_t0_out="$($GATE --state "$TMP/vs_t0.json" --skill devflow-code --to coding)"
+  check "vibe-safe tier=0: devflow-code passa sem spec_dir" true "$vs_t0_out"
+  if [ "$(json_py "$vs_t0_out" '"DEGRADED:po_scan_no_spec_dir" not in (d.get("marks") or [])')" = "True" ]; then
+    PASS=$((PASS+1)); printf '  ok   vibe-safe tier=0 sem DEGRADED:po_scan_no_spec_dir\n'
+  else
+    FAIL=$((FAIL+1)); printf '  FAIL vibe-safe tier=0 emitiu DEGRADED:po_scan_no_spec_dir: %s\n' "$vs_t0_out"
+  fi
+
+  mk_state_flow "$TMP/vs_t1_plan.json" planning "" 1 "vibe-safe" 1
+  check "vibe-safe tier=1: devflow-code permitido em planning" true "$($GATE --state "$TMP/vs_t1_plan.json" --skill devflow-code --to planning)"
+
+  mk_state_flow "$TMP/vs_t1_spec.json" specifying "" 1 "vibe-safe" 1
+  check "vibe-safe tier=1: devflow-code permitido em specifying" true "$($GATE --state "$TMP/vs_t1_spec.json" --skill devflow-code --to specifying)"
+
+  mk_state_flow "$TMP/vs_t1_nb.json" planning "" 0 "vibe-safe" 1
+  check "vibe-safe tier=1: ainda bloqueia sem bootstrap" false "$($GATE --state "$TMP/vs_t1_nb.json" --skill devflow-code --to planning)"
+
+  SPEC_VS="$TMP/spec_vs"; mkdir -p "$SPEC_VS"
+  printf 'ac: x\nstatus: [ ] open\n' > "$SPEC_VS/spec.md"
+  mk_state_flow "$TMP/vs_t1_po.json" coding "$SPEC_VS" 1 "vibe-safe" 1
+  check "vibe-safe tier=1: ainda bloqueia PO aberta" false "$($GATE --state "$TMP/vs_t1_po.json" --skill devflow-code --to coding)"
+
+  mk_state_flow "$TMP/vs_t2_plan.json" planning "" 1 "vibe-safe" 2
+  check "vibe-safe tier=2: devflow-code rejeitado em planning (strict)" false "$($GATE --state "$TMP/vs_t2_plan.json" --skill devflow-code --to planning)"
+
+  mk_state_flow "$TMP/unk_flow.json" coding "" 1 "experimental" ""
+  unk_out="$($GATE --state "$TMP/unk_flow.json" --skill devflow-code --to coding)"
+  check "flow desconhecido (experimental): fail-open ok=true" true "$unk_out"
+  if [ "$(json_py "$unk_out" '"DEGRADED:unknown_flow" in (d.get("marks") or [])')" = "True" ]; then
+    PASS=$((PASS+1)); printf '  ok   flow desconhecido marca DEGRADED:unknown_flow\n'
+  else
+    FAIL=$((FAIL+1)); printf '  FAIL flow desconhecido sem DEGRADED:unknown_flow: %s\n' "$unk_out"
+  fi
 fi
 
 printf '\n%d passaram, %d falharam\n' "$PASS" "$FAIL"

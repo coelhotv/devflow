@@ -615,16 +615,16 @@ fi
 rm -f "$R4/.agent/memory/review_cards.json"
 
 echo "== 13. Output language standardization (RC6_LANG) & reflect-gate C4"
-if grep -q 'LANGUAGE: write "summary", "issue", "causation", and "fix" in pt-BR' "$D/prompt_1.txt"; then
-  ok "lang_default: prompt enforces pt-BR output language by default"
-else
-  bad "lang_default: missing default pt-BR LANGUAGE directive in prompt_1.txt"
-fi
-RC6_LANG=en FAKE_AGY_USAGE_MODE=t1_safe run4 lang_en
 if grep -q 'LANGUAGE: write "summary", "issue", "causation", and "fix" in en ' "$D/prompt_1.txt"; then
-  ok "lang_override: RC6_LANG=en overrides output language directive"
+  ok "lang_default: prompt enforces en output language by default"
 else
-  bad "lang_override: RC6_LANG=en not reflected in prompt_1.txt"
+  bad "lang_default: missing default en LANGUAGE directive in prompt_1.txt"
+fi
+RC6_LANG=pt-BR FAKE_AGY_USAGE_MODE=t1_safe run4 lang_ptbr
+if grep -q 'LANGUAGE: write "summary", "issue", "causation", and "fix" in pt-BR' "$D/prompt_1.txt"; then
+  ok "lang_override: RC6_LANG=pt-BR overrides output language directive"
+else
+  bad "lang_override: RC6_LANG=pt-BR not reflected in prompt_1.txt"
 fi
 
 # C4 tests against scripts/reflect-gate.sh

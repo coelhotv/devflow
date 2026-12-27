@@ -30,7 +30,7 @@
 # -----------------------------------------------------------------------------
 set -euo pipefail
 
-ENGINE_CORE_EXPECTED="1.3.0"
+ENGINE_CORE_EXPECTED="1.4.0"
 # shellcheck source=lib/engine-core.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine-core.sh"
 if [ "${ENGINE_CORE_VERSION:-}" != "$ENGINE_CORE_EXPECTED" ]; then
@@ -141,9 +141,8 @@ CLAUDE_SCHEMA=0
 build_engine_args /dev/null
 
 ENGINE=""
-for eng in agy claude; do
-  if [ "$eng" = agy ] && [ "$HAVE_AGY" = 1 ]; then ENGINE=agy; break; fi
-  if [ "$eng" = claude ] && [ "$HAVE_CLAUDE" = 1 ]; then ENGINE=claude; break; fi
+for eng in ${RC6_ENGINE:-agy claude codex gemini openai}; do
+  if provider_available "$eng"; then ENGINE="$eng"; break; fi
 done
 [ -n "$ENGINE" ] || fail_open "⚠️ skill-comply unavailable — agy and claude both absent; nothing was measured."
 
